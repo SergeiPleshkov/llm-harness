@@ -119,6 +119,20 @@ test('qwen crashes without changes: falls back to claude', async () => {
   assert.equal(report.verify.passed, true);
 });
 
+test('--executor qwen never uses claude: refuses when the model is down, keeps a failed qwen run', async () => {
+  await setBackend(false);
+  process.env.QEXEC_FAKE_MODE = 'ok';
+  const repo = makeRepo('repo-strict-down');
+  await assert.rejects(run(planFile, { repo, executor: 'qwen' }), /local model unavailable: down \(--executor qwen does not fall back/);
+  assert.equal(git(repo, 'branch', '--list', 'qexec/*'), '', 'no branch or worktree is created');
+  await setBackend(true);
+  process.env.QEXEC_FAKE_MODE = 'qwen-crash';
+  const { report } = await run(planFile, { repo: makeRepo('repo-strict-crash'), executor: 'qwen' });
+  assert.equal(report.executor.name, 'qwen');
+  assert.equal(report.fallbackReason, null);
+  assert.equal(report.verify.passed, false);
+});
+
 test('executor changes nothing: verify fails, nothing committed', async () => {
   await setBackend(true);
   process.env.QEXEC_FAKE_MODE = 'fail';

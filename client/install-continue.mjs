@@ -26,6 +26,9 @@ export function buildConfig({ url, model, apiKey }) {
     model: ${model}
     apiBase: ${url}/v1
     apiKey: ${apiKey}
+    capabilities:
+      - tool_use
+      - image_input
     roles:
 ${roles.map((r) => `      - ${r}`).join('\n')}
     defaultCompletionOptions:

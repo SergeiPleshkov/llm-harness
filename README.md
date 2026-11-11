@@ -12,7 +12,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Delegation in Claude Code.** While the local model is up, a SessionStart hook gives Claude a
   [delegation policy](harness/hooks/delegation-policy.md): implementation goes to Qwen, judgement stays with Claude.
 - **`qexec`**: Claude writes a plan with a verify command; Qwen Code implements it in a separate git worktree and
-  branch; the verify command runs; Claude reviews the diff and proposes a merge. Falls back to Claude Sonnet.
+  branch; the verify command runs; Claude reviews the diff and proposes a merge. Falls back to Claude Sonnet;
+  `--executor qwen` uses only the local model (e.g. for an unattended overnight run with `--timeout-min 480`).
 - **`shunt`**: big reads (files over ~100 KB, many files, long logs, screenshots) go to Qwen, which answers with
   `path:line` citations, so the raw content never fills Claude's context. A Read hook nudges Claude to use it.
 - **Status line**: `[Opus …] · repo · ctx 12% · ● Qwen` shows whether the local model is available.
@@ -20,7 +21,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
   no key) and `web_fetch` (refuses local and private addresses).
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
-  is shown by the CLI); Continue gets a direct Qwen chat.
+  is shown by the CLI); Continue gets a direct Qwen chat and Agent mode (set tool policies to "Automatic" for
+  unattended work).
 - **Two desktop shortcuts**: start the model for the laptop, or stop it and free the GPU for games.
 
 ## How it works

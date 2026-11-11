@@ -1,6 +1,7 @@
 // qexec: delegate a written plan to a headless executor in an isolated git worktree, run the plan's verify
 // command, commit the result on a qexec/<id> branch and print a compact report for the reviewing model.
-// Executor: Qwen Code on the local llama-server; falls back to `claude -p --model sonnet` when it is unavailable.
+// Executor: Qwen Code on the local llama-server; falls back to `claude -p --model sonnet` when it is unavailable
+// (--executor auto, the default). --executor qwen uses only the local model, --executor claude only Sonnet.
 //   node qexec.mjs run <plan.md> [--repo DIR] [--base REF] [--executor auto|qwen|claude] [--timeout-min N] [--max-turns N]
 //   node qexec.mjs list | report <id> | discard <id>
 // Exit code of `run`: 0 verify passed, 1 verify failed, 2 harness error.
@@ -151,6 +152,17 @@ export async function run(planPath, opts = {}) {
   const timeoutMin = opts.timeoutMin ?? 20, maxTurns = opts.maxTurns ?? 80;
   const warnings = [];
 
+  // pick the executor: local Qwen when it is healthy, otherwise Claude. --executor qwen never uses Claude:
+  // it stops here when the model is down (before any worktree exists) and keeps a failed Qwen run as is.
+  const strict = opts.executor === 'qwen';
+  let name = opts.executor === 'claude' ? 'claude' : 'qwen', fallbackReason = null, endpoint = null;
+  if (name === 'qwen') {
+    const b = await resolveBackend({ useCache: false });
+    if (b.ok) endpoint = { ...loadConfig().endpoints.find((e) => e.url === b.url), ...b };
+    else if (strict) throw new Error(`local model unavailable: ${b.reason} (--executor qwen does not fall back to Claude)`);
+    else { name = 'claude'; fallbackReason = `local model unavailable: ${b.reason}`; }
+  }
+
   fs.mkdirSync(runDir, { recursive: true });
   fs.copyFileSync(planPath, path.join(runDir, 'plan.md'));
   const base = git(repo, ['rev-parse', opts.base || 'HEAD']);
@@ -158,13 +170,6 @@ export async function run(planPath, opts = {}) {
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   git(repo, ['worktree', 'add', '-q', '-b', branch, wt, base]);
 
-  // pick the executor: local Qwen when it is healthy, otherwise Claude
-  let name = opts.executor === 'claude' ? 'claude' : 'qwen', fallbackReason = null, endpoint = null;
-  if (name === 'qwen') {
-    const b = await resolveBackend({ useCache: false });
-    if (b.ok) endpoint = { ...loadConfig().endpoints.find((e) => e.url === b.url), ...b };
-    else { name = 'claude'; fallbackReason = `local model unavailable: ${b.reason}`; }
-  }
   const prompt = buildPrompt(plan);
   fs.writeFileSync(path.join(runDir, 'prompt.md'), prompt);
 
@@ -175,7 +180,7 @@ export async function run(planPath, opts = {}) {
     return { name: n, label: ex.label, res, parsed: parseExecutorOutput(res.stdout) };
   };
   let exec = await attempt(name);
-  if (exec.name === 'qwen' && exec.res.code !== 0 && !git(wt, ['status', '--porcelain'])) {
+  if (exec.name === 'qwen' && !strict && exec.res.code !== 0 && !git(wt, ['status', '--porcelain'])) {
     // Qwen failed before changing anything (server died, API error, timeout): hand the task to Claude
     fallbackReason = `qwen-code exited with ${exec.res.code}${exec.res.timedOut ? ' (timeout)' : ''} without changes: ${tail(exec.res.stderr || exec.parsed.summary || '', 1).slice(0, 200)}`;
     exec = await attempt('claude');

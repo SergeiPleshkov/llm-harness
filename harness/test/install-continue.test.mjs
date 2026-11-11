@@ -38,6 +38,7 @@ test('buildConfig: two Qwen models on the server URL, key reference, no autocomp
   const y = buildConfig({ url: 'http://100.64.0.10:8080', model: 'qwen3.8-27b', apiKey: '${{ secrets.LLM_HARNESS_KEY }}' });
   assert.equal(y.match(/apiBase: http:\/\/100\.64\.0\.10:8080\/v1/g).length, 2);
   assert.equal(y.match(/apiKey: \$\{\{ secrets\.LLM_HARNESS_KEY \}\}/g).length, 2);
+  assert.equal(y.match(/capabilities:\n {6}- tool_use\n {6}- image_input/g).length, 2, 'Agent mode needs tool_use');
   assert.match(y, /name: Qwen3\.8 27B\n[\s\S]*enable_thinking: true/);
   assert.match(y, /name: Qwen3\.8 27B fast\n[\s\S]*- edit\n {6}- apply\n[\s\S]*enable_thinking: false/);
   assert.doesNotMatch(y, /autocomplete/);
