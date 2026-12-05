@@ -4,9 +4,11 @@
 #   llmctl.ps1 up     start the server and open it to the laptop over Tailscale (desktop shortcut "LLM - start")
 #   llmctl.ps1 down   stop the server and unload Ollama models to free the GPU (desktop shortcut "LLM - stop (free GPU)")
 #   llmctl.ps1 start [-Mtp] [-LoopbackOnly] | run | stop | restart | status | logs [-Follow]
+#   -Profile NAME picks an entry of "profiles" in server.json (default: its "profile" key), e.g. qwen4 or qwen3.8.
 #   -Pause keeps the window open at the end (used by the shortcuts).
 param(
   [Parameter(Position = 0)][ValidateSet('up', 'down', 'start', 'run', 'stop', 'restart', 'status', 'logs')][string]$Action = 'status',
+  [string]$Profile,
   [switch]$Mtp,
   [switch]$LoopbackOnly,
   [switch]$Follow,
@@ -16,6 +18,15 @@ $ErrorActionPreference = 'Stop'
 # llmctl is deployed next to its server.json (by install-shortcuts.ps1).
 $Root         = $PSScriptRoot
 $cfg          = Get-Content (Join-Path $Root 'server.json') -Raw | ConvertFrom-Json
+# Profiles: settings shared by every model stay at the top level, model-specific ones live in profiles.<name> and
+# override them. A server.json without "profiles" works as before.
+if ($cfg.profiles) {
+  if (-not $Profile) { $Profile = $cfg.profile }
+  if (-not $Profile) { $Profile = @($cfg.profiles.PSObject.Properties.Name)[0] }
+  $sel = $cfg.profiles.$Profile
+  if (-not $sel) { Write-Host "Error: no profile '$Profile' in server.json (have: $(@($cfg.profiles.PSObject.Properties.Name) -join ', '))" -ForegroundColor Red; exit 1 }
+  foreach ($prop in $sel.PSObject.Properties) { $cfg | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force }
+}
 $PidFile      = Join-Path $Root 'run\server.pid'
 $LogDir       = Join-Path $Root 'logs'
 $ErrLog       = Join-Path $LogDir 'server.err.log'
@@ -107,7 +118,9 @@ function Write-McpConfig {
 function Start-Server {
   # Returns $true once the server answers /health.
   if (Get-ServerProc) { Write-Host 'server is already running'; return $true }
-  foreach ($f in $cfg.bin, $cfg.model, $cfg.mmproj, $cfg.apiKeyFile) { if (-not (Test-Path $f)) { throw "missing file: $f" } }
+  $need = @($cfg.bin, $cfg.model, $cfg.mmproj, $cfg.apiKeyFile)
+  if ($Mtp -or $cfg.mtp.enabled) { $need += $cfg.mtp.model }
+  foreach ($f in $need) { if (-not (Test-Path $f)) { throw "missing file: $f" } }
   New-Item -ItemType Directory -Force (Split-Path $PidFile), $LogDir | Out-Null
   foreach ($l in $ErrLog, $OutLog) { if (Test-Path $l) { Move-Item $l "$l.prev" -Force } }
 
@@ -119,11 +132,23 @@ function Start-Server {
   $srvArgs = @(
     '-m', $cfg.model, '--mmproj', $cfg.mmproj, '--alias', $cfg.alias,
     '--host', ($hosts -join ','), '--port', [string]$cfg.port,
-    '-c', [string]$cfg.ctx, '-np', [string]$cfg.slots, '-kvu',
     '-ngl', 'all', '-fa', 'on', '-ctk', $cfg.kvType, '-ctv', $cfg.kvType,
     '--jinja', '--api-key-file', $cfg.apiKeyFile, '--metrics'
   )
+  if ($cfg.slotCtx) {
+    # Every slot gets its own guaranteed context: one request can never starve the other of KV space.
+    $srvArgs += @('-np', [string]$cfg.slots, '--kv-unified-per-slot', [string]$cfg.slotCtx)
+  } else {
+    $srvArgs += @('-c', [string]$cfg.ctx, '-np', [string]$cfg.slots, '-kvu')
+  }
   if ($cfg.mmprojOffload -eq $false) { $srvArgs += '--no-mmproj-offload' }
+  # Tensors kept in system RAM (e.g. the big per-layer embedding lookup table of Qwen4: not worth VRAM).
+  foreach ($t in @($cfg.cpuTensors)) { if ($t) { $srvArgs += @('-ot', "$t=CPU") } }
+  if ($cfg.reasoningBudget) {
+    $srvArgs += @('--reasoning-budget', [string]$cfg.reasoningBudget)
+    if ($cfg.reasoningBudgetMessage) { $srvArgs += @('--reasoning-budget-message', ('"' + $cfg.reasoningBudgetMessage + '"')) }  # Start-Process does not quote arguments
+  }
+  if ($null -ne $cfg.cacheRamMiB) { $srvArgs += @('--cache-ram', [string]$cfg.cacheRamMiB) }
   if ($Mtp -or $cfg.mtp.enabled) {
     $srvArgs += @('--spec-type', 'draft-mtp', '--spec-draft-model', $cfg.mtp.model, '--spec-draft-n-max', [string]$cfg.mtp.nMax)
   }
@@ -192,7 +217,7 @@ function Invoke-Up {
   if (-not $LoopbackOnly) { $warn += @(Get-FirewallIssues) }
   $ip = Get-TailscaleIp 1
   Write-Host ''
-  Write-Host ("Model {0} is ready." -f $cfg.alias) -ForegroundColor Green
+  Write-Host ("Model {0} is ready{1}." -f $cfg.alias, $(if ($Profile) { " (profile $Profile)" } else { '' })) -ForegroundColor Green
   Write-Host ("  from this PC:  http://127.0.0.1:{0}/v1" -f $cfg.port)
   if ($ip -and -not $LoopbackOnly) { Write-Host ("  from the laptop:  http://{0}:{1}/v1" -f $ip, $cfg.port) }
   if ($cfg.mcp.enabled) { Write-Host '  the web chat can search the internet: web_search, web_fetch' }

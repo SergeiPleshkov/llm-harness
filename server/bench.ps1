@@ -1,9 +1,9 @@
 # bench.ps1: quick sanity + speed check of the local llama-server (decode tok/s, prefill tok/s, tool calling, VRAM).
-# Usage: powershell -File bench.ps1 [-BaseUrl http://127.0.0.1:8080] [-KeyFile C:\llm\secrets\api-key.txt] [-Model qwen3.8-27b]
+# Usage: powershell -File bench.ps1 [-BaseUrl http://127.0.0.1:8080] [-KeyFile C:\llm\secrets\api-key.txt] [-Model qwen4-35b-a3b]
 param(
   [string]$BaseUrl = 'http://127.0.0.1:8080',
   [string]$KeyFile = 'C:\llm\secrets\api-key.txt',
-  [string]$Model   = 'qwen3.8-27b'
+  [string]$Model   = 'qwen4-35b-a3b'
 )
 $ErrorActionPreference = 'Stop'
 $key = (Get-Content $KeyFile -TotalCount 1).Trim()

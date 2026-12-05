@@ -27,7 +27,7 @@ const server = http.createServer((req, res) => {
   req.on('data', (d) => { body += d; });
   req.on('end', () => {
     if (req.url === '/health') { res.writeHead(200); return res.end('{}'); }
-    if (req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ data: [{ id: 'qwen3.8-27b' }] })); }
+    if (req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b' }] })); }
     if (req.url === '/v1/chat/completions') {
       lastRequest = { auth: req.headers.authorization, body: JSON.parse(body) };
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -42,7 +42,7 @@ after(() => { server.closeAllConnections(); server.close(); fs.rmSync(tmp, { rec
 
 function setBackend(url) {
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    endpoints: [{ name: 't', url, model: 'qwen3.8-27b', keyFile }], cacheTtlMs: 0, shunt: { readThresholdKB: 1 },
+    endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b', keyFile }], cacheTtlMs: 0, shunt: { readThresholdKB: 1 },
   }));
 }
 const DOWN_URL = 'http://127.0.0.1:9'; // discard port: nothing listens
@@ -144,7 +144,7 @@ test('shunt read sends numbered content with the key and prints answer and foote
   const r = await runNode(SHUNT, ['read', 'What is on line 2?', big]);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /ANSWER at big\.txt:2/);
-  assert.match(r.stdout, /\[shunt read: qwen3\.8-27b, 1 file\(s\), 123 tokens in, 7 out/);
+  assert.match(r.stdout, /\[shunt read: qwen4-35b-a3b, 1 file\(s\), 123 tokens in, 7 out/);
   assert.equal(lastRequest.auth, `Bearer ${KEY}`);
   const user = lastRequest.body.messages[1].content;
   assert.match(user, /^Question: What is on line 2\?/);

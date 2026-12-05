@@ -22,7 +22,7 @@ const servers = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } fs.rmSync(home, { recursive: true, force: true }); });
 
 // Minimal llama-server imitation: /health and an authenticated /v1/models.
-function llamaLike({ healthStatus = 200, delayMs = 0, models = ['qwen3.8-27b'] } = {}) {
+function llamaLike({ healthStatus = 200, delayMs = 0, models = ['qwen4-35b-a3b'] } = {}) {
   return new Promise((resolve) => {
     const s = http.createServer((req, res) => setTimeout(() => {
       if (req.url === '/health') { res.writeHead(healthStatus, { 'content-type': 'application/json' }); return res.end('{}'); }
@@ -46,7 +46,7 @@ async function closedPortUrl() {
   return url;
 }
 
-const ep = (url, extra = {}) => ({ name: 'test', url, model: 'qwen3.8-27b', keyFile, ...extra });
+const ep = (url, extra = {}) => ({ name: 'test', url, model: 'qwen4-35b-a3b', keyFile, ...extra });
 
 test('healthy server -> ok', async () => {
   const r = await probeEndpoint(ep(await llamaLike()));

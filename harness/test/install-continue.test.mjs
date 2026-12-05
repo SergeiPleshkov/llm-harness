@@ -18,7 +18,7 @@ fs.writeFileSync(keyFile, `${KEY}\n`);
 const server = http.createServer((req, res) => {
   if (req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); return res.end(); }
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ data: [{ id: 'qwen3.8-27b' }] }));
+  res.end(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b' }] }));
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}`;
@@ -35,12 +35,12 @@ function run(home, args) {
 }
 
 test('buildConfig: two Qwen models on the server URL, key reference, no autocomplete', () => {
-  const y = buildConfig({ url: 'http://100.64.0.10:8080', model: 'qwen3.8-27b', apiKey: '${{ secrets.LLM_HARNESS_KEY }}' });
+  const y = buildConfig({ url: 'http://100.64.0.10:8080', model: 'qwen4-35b-a3b', apiKey: '${{ secrets.LLM_HARNESS_KEY }}' });
   assert.equal(y.match(/apiBase: http:\/\/100\.64\.0\.10:8080\/v1/g).length, 2);
   assert.equal(y.match(/apiKey: \$\{\{ secrets\.LLM_HARNESS_KEY \}\}/g).length, 2);
   assert.equal(y.match(/capabilities:\n {6}- tool_use\n {6}- image_input/g).length, 2, 'Agent mode needs tool_use');
-  assert.match(y, /name: Qwen3\.8 27B\n[\s\S]*enable_thinking: true/);
-  assert.match(y, /name: Qwen3\.8 27B fast\n[\s\S]*- edit\n {6}- apply\n[\s\S]*enable_thinking: false/);
+  assert.match(y, /name: Qwen4 35B\n[\s\S]*enable_thinking: true/);
+  assert.match(y, /name: Qwen4 35B fast\n[\s\S]*- edit\n {6}- apply\n[\s\S]*enable_thinking: false/);
   assert.doesNotMatch(y, /autocomplete/);
 });
 
@@ -57,7 +57,7 @@ test('writes config and .env, backs up the old config, checks the server, never 
   const r = await run(home, ['--url', url, '--key-file', keyFile]);
   assert.equal(r.code, 0, r.out);
   assert.ok(!r.out.includes(KEY), 'key printed');
-  assert.match(r.out, /server check: qwen3\.8-27b answers/);
+  assert.match(r.out, /server check: qwen4-35b-a3b answers/);
   const dir = path.join(home, '.continue');
   const cfg = fs.readFileSync(path.join(dir, 'config.yaml'), 'utf8');
   assert.match(cfg, new RegExp(`apiBase: ${url}/v1`));

@@ -1,6 +1,6 @@
 ---
 name: qexec
-description: Delegate a well-specified implementation step in a git repo to the local Qwen3.8-27B executor (falls back to Claude Sonnet when the local model is down). Use for implementing a planned change, writing tests, boilerplate or mechanical refactors with a clear verify command; then review the diff. Not for debugging unknown failures, architecture decisions, security-sensitive code or one-line edits.
+description: Delegate a well-specified implementation step in a git repo to the local Qwen4-35B-A3B executor (falls back to Claude Sonnet when the local model is down). Use for implementing a planned change, writing tests, boilerplate or mechanical refactors with a clear verify command; then review the diff. Not for debugging unknown failures, architecture decisions, security-sensitive code or one-line edits.
 ---
 
 # qexec: plan -> local executor -> review

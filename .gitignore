@@ -3,3 +3,4 @@ llm-report.txt
 node_modules/
 *.log
 .DS_Store
+eval/results/

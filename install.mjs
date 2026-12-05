@@ -106,8 +106,8 @@ if (!uninstall) {
   } else {
     const server = remote ? {} : readJson('C:\\llm\\server.json', {});
     const endpoint = remote
-      ? { name: 'desktop', url: remote.replace(/\/+$/, ''), model: 'qwen3.8-27b', keyCommand: KEYCHAIN }
-      : { name: 'desktop', url: `http://127.0.0.1:${server.port ?? 8080}`, model: server.alias ?? 'qwen3.8-27b',
+      ? { name: 'desktop', url: remote.replace(/\/+$/, ''), model: 'qwen4-35b-a3b', keyCommand: KEYCHAIN }
+      : { name: 'desktop', url: `http://127.0.0.1:${server.port ?? 8080}`, model: server.alias ?? server.profiles?.[server.profile]?.alias ?? 'qwen4-35b-a3b',
           keyFile: server.apiKeyFile ?? 'C:\\llm\\secrets\\api-key.txt' };
     const cfg = { endpoints: [endpoint], probeTimeoutMs: 1500, cacheTtlMs: 30000 };
     fs.mkdirSync(path.dirname(cfgFile), { recursive: true });

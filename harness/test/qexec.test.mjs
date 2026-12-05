@@ -49,7 +49,7 @@ async function setBackend(up) {
     const s = http.createServer((req, res) => {
       if (req.url === '/health') { res.writeHead(200); return res.end('{}'); }
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ data: [{ id: 'qwen3.8-27b' }] }));
+      res.end(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b' }] }));
     });
     servers.push(s);
     await new Promise((r) => s.listen(0, '127.0.0.1', r));
@@ -62,7 +62,7 @@ async function setBackend(up) {
   }
   const home = process.env.LLM_HARNESS_HOME;
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [{ name: 't', url, model: 'qwen3.8-27b' }], cacheTtlMs: 0 }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b' }], cacheTtlMs: 0 }));
 }
 
 test('parsePlan extracts title and verify command', () => {

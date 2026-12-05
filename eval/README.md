@@ -1,0 +1,46 @@
+# eval: compare local models on the same tasks
+
+A dependency-free benchmark (Node 20+, Python 3 for the sandbox) that runs identical tasks against any
+llama.cpp (`/v1/chat/completions`) or Ollama (`/api/chat`) backend and scores them with programmatic checks.
+No model judges another model.
+
+```powershell
+node eval/run.mjs --validate        # prove every hidden test is correct (reference solutions pass, empty ones fail)
+node eval/run.mjs --list            # list tasks
+
+# llama.cpp server (Qwen3.8)
+node eval/run.mjs --label qwen3.8 --kind llamacpp --base-url http://127.0.0.1:8080 --model qwen3.8-27b --key-file C:\llm\secrets\api-key.txt
+# Ollama (Qwen4)
+node eval/run.mjs --label qwen4 --kind ollama --base-url http://127.0.0.1:11434 --model qwen4:35b-a3b --num-ctx 65536 --unload
+
+node eval/report.mjs qwen3.8 qwen4 --md eval/results/compare.md
+```
+
+Options: `--suites code,reasoning,...`, `--only id1,id2`, `--samples N` (code and reasoning only), `--resume`
+(continue an interrupted run; `--samples 2 --resume` adds the second sample), `--no-think`.
+
+## Suites
+
+| suite | what it measures | grading |
+|---|---|---|
+| code | 8 spec-heavy Python tasks (parsers, cache with TTL, cron, topo sort, a debug task) | hidden unit tests, partial credit per test |
+| reasoning | 6 predict-the-output traces + 6 math/logic puzzles | exact match against real python / brute force |
+| instruct | 8 format and constraint prompts (JSON only, word limits, forbidden letters, tables) | regex / parsing |
+| russian | 4 tasks in Russian (word problem, translation, extraction, logic) | answer + Cyrillic ratio / key ideas |
+| tools | 7 single-turn tool-call checks + a 4-step search/read/calculate loop | argument-level checks |
+| agentic | 3 mini repos: fix bugs, implement from tests, rename across files; tools: list/read/write/grep/run_tests | visible + hidden tests pass |
+| longctx | 3 facts (one with a superseded distractor) hidden in ~8k / 32k / 64k tokens of filler | exact codes |
+| vision | read an invoice, count shapes, read a bar chart, read a terminal error | exact fields |
+
+Thinking mode is on for both backends (the models' default). Sampling is fixed (temperature 0.6, top_p 0.95,
+top_k 20, seed = sample index + 1). Results are written to `eval/results/<label>.jsonl` (git-ignored).
+
+## Caveats
+
+- The code tasks execute model-written Python on this machine (`python -I`, temp dir, 30 s timeout, no network
+  isolation). Run them only against models you trust with a throwaway account's rights.
+- A run compares *model + quantization + runtime*, not weights alone: llama.cpp and Ollama differ in kernels,
+  context handling and offload. Speeds are only comparable on the same hardware.
+- One sample per task is noisy: a 5-point gap between two models is within noise. Use `--samples 3` for
+  decisions that matter.
+- `make-images.ps1` regenerates `assets/*.png` (needs Windows System.Drawing); the PNGs are committed.

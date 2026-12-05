@@ -1,23 +1,34 @@
 {
-  "bin": "C:\\llm\\bin\\current\\llama-server.exe",
-  "model": "C:\\llm\\models\\Qwen3.8-27B-UD-Q6_K.gguf",
-  "mmproj": "C:\\llm\\models\\mmproj-F16.gguf",
-  "mmprojOffload": false,
-  "alias": "qwen3.8-27b",
+  "profile": "qwen4",
   "port": 8080,
-  "ctx": 131072,
-  "slots": 2,
   "kvType": "q8_0",
   "apiKeyFile": "C:\\llm\\secrets\\api-key.txt",
-  "mtp": {
-    "enabled": true,
-    "model": "C:\\llm\\models\\mtp-Qwen3.8-27B-Q4_0.gguf",
-    "nMax": 3
-  },
   "mcp": {
     "enabled": true,
     "node": "C:\\Program Files\\nodejs\\node.exe",
     "web": "C:\\llm\\mcp\\web.mjs",
     "timeoutMs": 45000
+  },
+  "profiles": {
+    "qwen4": {
+      "bin": "C:\\llm\\bin\\b13001\\llama-server.exe",
+      "model": "C:\\llm\\models\\qwen4\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+      "mmproj": "C:\\llm\\models\\qwen4\\mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+      "mmprojOffload": false,
+      "cpuTensors": [
+        "per_layer_token_embd"
+      ],
+      "alias": "qwen4-35b-a3b",
+      "slots": 1,
+      "slotCtx": 262144,
+      "reasoningBudget": 24576,
+      "reasoningBudgetMessage": "I have thought long enough and must answer now with what I have.",
+      "cacheRamMiB": 4096,
+      "mtp": {
+        "enabled": true,
+        "model": "C:\\llm\\models\\qwen4\\mtp-Qwen4-35B-A3B-Q4_0.gguf",
+        "nMax": 2
+      }
+    }
   }
 }

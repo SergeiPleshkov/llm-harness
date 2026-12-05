@@ -1,6 +1,6 @@
 ---
 name: shunt
-description: Let the local Qwen3.8-27B read large files, many files, long logs or screenshots and return a short cited answer instead of loading the raw content into this context. Use when you need an answer from material over ~100 KB (a big source file, a build or server log, a directory you are surveying), or when a Read of a large file was turned away with a pointer to shunt.
+description: Let the local Qwen4-35B-A3B read large files, many files, long logs or screenshots and return a short cited answer instead of loading the raw content into this context. Use when you need an answer from material over ~100 KB (a big source file, a build or server log, a directory you are surveying), or when a Read of a large file was turned away with a pointer to shunt.
 ---
 
 # shunt: big reads through the local model

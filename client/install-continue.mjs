@@ -21,7 +21,7 @@ function readKey(src) {
 }
 
 export function buildConfig({ url, model, apiKey }) {
-  const qwen = (name, roles, thinking) => `  - name: ${name}
+  const qwen = (name, roles, thinking, maxTokens) => `  - name: ${name}
     provider: openai
     model: ${model}
     apiBase: ${url}/v1
@@ -32,8 +32,8 @@ export function buildConfig({ url, model, apiKey }) {
     roles:
 ${roles.map((r) => `      - ${r}`).join('\n')}
     defaultCompletionOptions:
-      contextLength: 131072
-      maxTokens: 8192
+      contextLength: 229376
+      maxTokens: ${maxTokens}
     requestOptions:
       extraBodyProperties:
         chat_template_kwargs:
@@ -43,11 +43,11 @@ ${roles.map((r) => `      - ${r}`).join('\n')}
 version: 0.0.2
 schema: v1
 
-# Qwen3.8-27B on the desktop's llama-server (start it with the "LLM - start" shortcut on the PC).
+# Qwen4-35B-A3B on the desktop's llama-server (start it with the "LLM - start" shortcut on the PC).
 # Written by llm-harness/client/install-continue.mjs; the key lives in ~/.continue/.env.
 models:
-${qwen('Qwen3.8 27B', ['chat'], true)}
-${qwen('Qwen3.8 27B fast', ['chat', 'edit', 'apply'], false)}
+${qwen('Qwen4 35B', ['chat'], true, 32768)}
+${qwen('Qwen4 35B fast', ['chat', 'edit', 'apply'], false, 8192)}
 context:
   - provider: file
   - provider: code
@@ -82,7 +82,7 @@ async function main(argv) {
     console.error('install-continue: no server URL. Run client/install-mac.sh first or pass --url http://<desktop>:8080.');
     return 2;
   }
-  const model = client.model || 'qwen3.8-27b';
+  const model = client.model || 'qwen4-35b-a3b';
   const src = opt('--key-file') ? { keyFile: opt('--key-file') } : client;
   let key;
   try { key = readKey(src); } catch { key = ''; }
@@ -113,7 +113,7 @@ async function main(argv) {
   }
   const problem = await check(url, model, key);
   console.log(problem ? `warning: ${problem}` : `server check: ${model} answers at ${url}`);
-  console.log('Restart the editor (Continue reads .env at startup), then pick "Qwen3.8 27B" in the Continue chat.');
+  console.log('Restart the editor (Continue reads .env at startup), then pick "Qwen4 35B" in the Continue chat.');
   return 0;
 }
 

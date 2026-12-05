@@ -1,6 +1,6 @@
 # llm-harness
 
-Claude Code (on a Claude subscription) plans, decides and reviews; a local **Qwen3.8-27B** on your own GPU does the
+Claude Code (on a Claude subscription) plans, decides and reviews; a local **Qwen4-35B-A3B** on your own GPU does the
 bulk work: implementing planned changes, writing tests, reading huge files and logs. It works on the desktop that
 runs the model and on a laptop over Tailscale, and everything falls back to Claude when the desktop is off.
 
@@ -36,7 +36,7 @@ flowchart TB
   end
   subgraph Desktop["Desktop (Windows, NVIDIA GPU)"]
     CCD["Claude Code"] -- qexec --> QCD["Qwen Code"]
-    LS["llama-server: Qwen3.8-27B<br/>web UI + web search tools"]
+    LS["llama-server: Qwen4-35B-A3B<br/>web UI + web search tools"]
     QCD --> LS
   end
   CCL --> Claude
@@ -53,9 +53,15 @@ Tailscale interface only.
 ## My setup and numbers
 
 - RTX 5090 (32 GB), Ryzen 7 7800X3D, 64 GB RAM, Windows 11; MacBook Pro as the laptop.
-- llama.cpp b12034 (CUDA 13.4), [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF):
-  `UD-Q6_K` + `mmproj-F16` (vision, kept on the CPU) + the `MTP` draft for speculative decoding.
-- 128K context shared by 2 slots, q8_0 KV cache: about 27 GiB of VRAM, about 150 tokens/s generation with MTP.
+- llama.cpp b13001 (CUDA 13.x), [ggml-org/Qwen4-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF):
+  `Q4_K_M` + `mmproj` Q8_0 (vision, kept on the CPU) + the `MTP` draft for speculative decoding (depth 2). It is a
+  35B mixture-of-experts model with about 3B active parameters. The 13 GiB `per_layer_token_embd` table is only
+  looked up, so it stays in system RAM (`-ot per_layer_token_embd=CPU`); the rest is about 20 GiB on the GPU.
+- One slot of 262144 tokens, q8_0 KV cache (only 10 of its 40 layers use full attention, about 10 KiB of KV per
+  token): about 28 GiB of VRAM in use, about 230 tokens/s generation at a short context and about 120 tokens/s at
+  250K tokens, prefill 6-7K tokens/s. Thinking stays on; `reasoningBudget` caps a runaway thought at 24K tokens.
+- Qwen Code is told the real limits in `~/.qwen/settings.json`: `contextWindowSize` 229376 and `max_tokens` 32768, so
+  a prompt plus its answer always fits the slot and compaction (at 80%) starts long before the server would refuse.
 - On a small test task Qwen took 95 s and Claude Sonnet 28 s: the local model saves subscription quota, not time.
 
 With less VRAM, pick a smaller quant or context in [server/server.json](server/server.json).
@@ -86,9 +92,10 @@ test suite.
 1. Install [Tailscale](https://tailscale.com) on the desktop and the laptop and sign in to the same tailnet.
 2. Download a CUDA build of llama.cpp from its [releases](https://github.com/ggml-org/llama.cpp/releases)
    (`llama-<build>-bin-win-cuda-<ver>-x64.zip` and the matching `cudart-…` zip) and unpack both into
-   `C:\llm\bin\current`.
+   `C:\llm\bin\<build>` (the path in `server.json`).
 3. Download the model files listed in [server/server.json](server/server.json) into `C:\llm\models` (the MTP draft is
-   in the `MTP/` folder of the model repository).
+   in the `MTP/` folder of the model repository; `server.json` has one entry per model under `profiles`, and
+   `llmctl.ps1 up -Profile <name>` starts another one).
 4. Create the API key, readable only by you (PowerShell):
    ```powershell
    New-Item -ItemType Directory -Force C:\llm\secrets | Out-Null
@@ -120,13 +127,13 @@ backup next to it first.
 ```bash
 npm i -g @qwen-code/qwen-code@0.26.4
 node install.mjs                       # hooks, status line, skills; config from C:\llm\server.json
-node harness/lib/backend.mjs --fresh   # expect: qwen3.8-27b @ http://127.0.0.1:8080: ok
+node harness/lib/backend.mjs --fresh   # expect: qwen4-35b-a3b @ http://127.0.0.1:8080: ok
 ```
 
 Start a new Claude Code session: the status line shows `● Qwen`.
 
 Optional on the desktop: `ask` reads `~/.llm-harness/client.json`
-(`{"url": "http://127.0.0.1:8080", "model": "qwen3.8-27b", "keyFile": "C:\\llm\\secrets\\api-key.txt"}`) and runs as
+(`{"url": "http://127.0.0.1:8080", "model": "qwen4-35b-a3b", "keyFile": "C:\\llm\\secrets\\api-key.txt"}`) and runs as
 `node client/ask.mjs "question"`; Continue is set up with
 `node client/install-continue.mjs --url http://127.0.0.1:8080 --key-file C:\llm\secrets\api-key.txt`.
 
@@ -159,7 +166,7 @@ Update later with `git pull`: hooks and skills point into the repo.
   (`/qexec`, `/shunt`, or "hand the implementation to Qwen"). Edit
   [delegation-policy.md](harness/hooks/delegation-policy.md) to change what gets delegated.
 - **Which model answered.** qexec reports `executor: … via qwen-code` or `fallback: <reason>` (Sonnet did it);
-  shunt answers end with `[shunt read: qwen3.8-27b, …]`; `ask` prints `[ask: local model unavailable …]` when it
+  shunt answers end with `[shunt read: qwen4-35b-a3b, …]`; `ask` prints `[ask: local model unavailable …]` when it
   falls back. Logs are in `~/.llm-harness/logs/` (`delegations.jsonl`, `shunt.jsonl`, `hooks.jsonl`).
 - **`ask "question"`**, `cat log | ask "what failed?"`, `ask --image shot.png "what is wrong?"`, `ask --claude …`.
 - **Web chat**: open `http://<desktop-tailscale-ip>:8080`, press "Enter API Key" once. The model can search the web
@@ -200,7 +207,7 @@ Update later with `git pull`: hooks and skills point into the repo.
 - Processes started from Claude Code's shell tool on Windows live in a job object and are killed later. Start the
   server with the shortcut (or via `Win32_Process.Create`), not from an agent's shell.
 - Pressing Cancel in the Windows "allow access" dialog silently adds inbound block rules.
-- With MCP enabled, llama-server b12034 sends a `--cors-origins` list verbatim as one header; the same-origin web UI
+- With MCP enabled, llama-server b12034 sent a `--cors-origins` list verbatim as one header; the same-origin web UI
   does not need it, so it is not set.
 - DuckDuckGo may answer with a bot check after many searches in a row; `web_search` reports it and works again later.
 

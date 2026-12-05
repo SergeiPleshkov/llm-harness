@@ -12,7 +12,7 @@ import path from 'node:path';
 import { execSync, spawn } from 'node:child_process';
 
 const CONFIG = path.join(os.homedir(), '.llm-harness', 'client.json');
-const DEFAULTS = { url: 'http://127.0.0.1:8080', model: 'qwen3.8-27b', fallbackModel: 'haiku', probeTimeoutMs: 3000 };
+const DEFAULTS = { url: 'http://127.0.0.1:8080', model: 'qwen4-35b-a3b', fallbackModel: 'haiku', probeTimeoutMs: 3000 };
 const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 function loadConfig() {

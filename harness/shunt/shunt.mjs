@@ -12,7 +12,7 @@ import { isMain } from '../lib/io.mjs';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', 'target']);
 const LOG_SIGNAL = /error|exception|fail|fatal|panic|traceback|critical|warn|denied|refused|timeout/i;
-const DEFAULT_BUDGET = 320_000; // characters of input, roughly 90-100k tokens: fits one 128k slot with room to answer
+const DEFAULT_BUDGET = 560_000; // characters of input, roughly 150-190k tokens: fits the 262k slot (Qwen Code window 224k) with room to answer
 
 const SYSTEM = [
   'You read material on behalf of another AI model that cannot see it and will act on your answer.',
