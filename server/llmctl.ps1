@@ -1,11 +1,11 @@
 ﻿# llmctl: control the local llama-server (Windows desktop only).
 # Config: server.json next to this script (C:\llm by default). The API key is read from a file by llama-server,
 # never passed on the command line.
-#   llmctl.ps1 up     start the server and open it to the laptop over Tailscale (desktop shortcut "LLM - start")
-#   llmctl.ps1 down   stop the server and unload Ollama models to free the GPU (desktop shortcut "LLM - stop (free GPU)")
+#   llmctl.ps1 up     start the server and open it to the laptop over Tailscale (also available in LLM Manager)
+#   llmctl.ps1 down   stop the server and unload Ollama models to free the GPU (also available in LLM Manager)
 #   llmctl.ps1 start [-Mtp] [-LoopbackOnly] | run | stop | restart | status | logs [-Follow]
 #   -Profile NAME picks an entry of "profiles" in server.json (default: its "profile" key), e.g. qwen4 or qwen3.8.
-#   -Pause keeps the window open at the end (used by the shortcuts).
+#   -Pause keeps the window open at the end (for interactive terminal use).
 param(
   [Parameter(Position = 0)][ValidateSet('up', 'down', 'start', 'run', 'stop', 'restart', 'status', 'logs')][string]$Action = 'status',
   [string]$Profile,

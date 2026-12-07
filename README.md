@@ -23,7 +23,7 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
   is shown by the CLI); Continue gets a direct Qwen chat and Agent mode (set tool policies to "Automatic" for
   unattended work).
-- **Two desktop shortcuts**: start the model for the laptop, or stop it and free the GPU for games.
+- **LLM Manager**: one desktop window to load a model, watch GPU memory and generation activity, follow clear server events, and safely stop the server.
 
 ## How it works
 
@@ -70,9 +70,12 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 
 | Path | What |
 |---|---|
-| `server/llmctl.ps1` | start/stop/status of llama-server (desktop shortcuts call `up` and `down`) |
+| `server/llmctl.ps1` | start/stop/status of llama-server (manager controls use `up` and `down`) |
+| `server/llm-manager.ps1` | Windows dashboard for model loading, active requests, GPU stats and safe shutdown |
+| `server/llm-manager.xaml` | one-screen dashboard layout and styles |
+| `server/llm-manager.vbs` | launches the dashboard without showing a PowerShell console |
 | `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
-| `server/install-shortcuts.ps1` | deploys llmctl, config and the MCP server to `C:\llm`, creates the shortcuts |
+| `server/install-shortcuts.ps1` | deploys llmctl, dashboard, config and MCP server to `C:\llm`, creates the desktop manager shortcut |
 | `server/mcp/web.mjs` | MCP server for the web chat: `web_search`, `web_fetch` |
 | `server/bench.ps1` | decode, prefill, tool-call and vision checks |
 | `harness/hooks/` | SessionStart (status + delegation policy), PreToolUse(Read) (big files -> shunt) |
@@ -115,8 +118,9 @@ test suite.
    ```
    `-Root D:\llm` installs elsewhere; then change the paths in `server.json` too, and after step 2 the `keyFile` in
    `~/.llm-harness/config.json`.
-7. Start the model with the **LLM - start** shortcut (it also brings Tailscale up and checks the firewall); free the
-   GPU with **LLM - stop (free GPU)**. From a terminal:
+7. Open **LLM Manager** on the desktop to start or stop the model and monitor it. Starting also brings Tailscale up
+   and checks the firewall. If a request is active when you stop, choose to wait for it to finish or stop immediately.
+   From a terminal:
    `powershell -ExecutionPolicy Bypass -File C:\llm\llmctl.ps1 up|down|status|logs`.
 
 ### 2. Claude Code on the desktop

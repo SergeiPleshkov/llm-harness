@@ -1,8 +1,6 @@
-﻿# install-shortcuts.ps1: deploys llmctl + config + the web MCP server to $Root (-Root, default C:\llm)
-# and creates two desktop shortcuts with icons:
-#   "LLM - start"          -> llmctl.ps1 up -Pause    (start the server, open it to the laptop over Tailscale)
-#   "LLM - stop (free GPU)" -> llmctl.ps1 down -Pause  (stop the server, unload Ollama models, free the GPU)
-# Safe to re-run: files and shortcuts are overwritten.
+# install-shortcuts.ps1: deploys the manager, llmctl, config and web MCP server to $Root (default C:\llm)
+# Creates one desktop shortcut, LLM Manager, which opens the dashboard without a terminal window.
+# Safe to re-run: application files and the shortcut are refreshed; an existing server.json is preserved.
 param([string]$Root = 'C:\llm')
 $ErrorActionPreference = 'Stop'
 $src     = $PSScriptRoot
@@ -12,7 +10,12 @@ New-Item -ItemType Directory -Force $iconDir | Out-Null
 # Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, so deploy llmctl as UTF-8 with BOM.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true
 [IO.File]::WriteAllText((Join-Path $Root 'llmctl.ps1'), [IO.File]::ReadAllText((Join-Path $src 'llmctl.ps1'), [Text.Encoding]::UTF8), $utf8Bom)
-Copy-Item (Join-Path $src 'server.json') (Join-Path $Root 'server.json') -Force
+$configPath = Join-Path $Root 'server.json'
+if (-not (Test-Path $configPath)) { Copy-Item (Join-Path $src 'server.json') $configPath }
+$managerText = [IO.File]::ReadAllText((Join-Path $src 'llm-manager.ps1'), [Text.Encoding]::UTF8)
+[IO.File]::WriteAllText((Join-Path $Root 'llm-manager.ps1'), $managerText, $utf8Bom)
+Copy-Item (Join-Path $src 'llm-manager.xaml') (Join-Path $Root 'llm-manager.xaml') -Force
+Copy-Item (Join-Path $src 'llm-manager.vbs') (Join-Path $Root 'llm-manager.vbs') -Force
 New-Item -ItemType Directory -Force (Join-Path $Root 'mcp') | Out-Null
 Copy-Item (Join-Path $src 'mcp\web.mjs') (Join-Path $Root 'mcp\web.mjs') -Force
 
@@ -38,32 +41,31 @@ function New-Icon([string]$path, [System.Drawing.Color]$bg, [scriptblock]$drawGl
   $w.Close()
 }
 $white = [System.Drawing.Brushes]::White
-$startIcon = Join-Path $iconDir 'llm-start.ico'
-$stopIcon  = Join-Path $iconDir 'llm-stop.ico'
-New-Icon $startIcon ([System.Drawing.Color]::FromArgb(46, 158, 68)) {
+$managerIcon = Join-Path $iconDir 'llm-manager.ico'
+New-Icon $managerIcon ([System.Drawing.Color]::FromArgb(37, 99, 235)) {
   param($g)
+  $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 13)
+  $g.DrawEllipse($pen, 56, 56, 144, 144)
   $g.FillPolygon($white, [System.Drawing.Point[]]@(
-    (New-Object System.Drawing.Point 100, 70), (New-Object System.Drawing.Point 100, 186), (New-Object System.Drawing.Point 194, 128)))
-}
-New-Icon $stopIcon ([System.Drawing.Color]::FromArgb(198, 40, 40)) {
-  param($g)
-  $g.FillRectangle($white, 82, 82, 92, 92)
+    (New-Object System.Drawing.Point 104, 78), (New-Object System.Drawing.Point 104, 178), (New-Object System.Drawing.Point 178, 128)))
+  $pen.Dispose()
 }
 
 $desktop = [Environment]::GetFolderPath('Desktop')
-$ps      = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
 $shell   = New-Object -ComObject WScript.Shell
-function New-Shortcut([string]$name, [string]$llmArgs, [string]$icon, [string]$desc) {
-  $path = Join-Path $desktop "$name.lnk"
-  $lnk = $shell.CreateShortcut($path)
-  $lnk.TargetPath       = $ps
-  $lnk.Arguments        = "-NoProfile -ExecutionPolicy Bypass -File `"$Root\llmctl.ps1`" $llmArgs -Pause"
-  $lnk.WorkingDirectory = $Root
-  $lnk.IconLocation     = "$icon,0"
-  $lnk.Description      = $desc
-  $lnk.WindowStyle      = 1
-  $lnk.Save()
-  Write-Host "shortcut: $path"
+$managerPath = Join-Path $desktop 'LLM Manager.lnk'
+$lnk = $shell.CreateShortcut($managerPath)
+$lnk.TargetPath       = $wscript
+$lnk.Arguments        = "//B //Nologo `"$Root\llm-manager.vbs`""
+$lnk.WorkingDirectory = $Root
+$lnk.IconLocation     = "$managerIcon,0"
+$lnk.Description      = 'View local model status, GPU use, active requests and safely stop the server'
+$lnk.WindowStyle      = 7
+$lnk.Save()
+Write-Host "shortcut: $managerPath"
+# Remove the two terminal-window shortcuts created by earlier versions of this installer.
+foreach ($old in 'LLM - start.lnk', 'LLM - stop (free GPU).lnk') {
+  $oldPath = Join-Path $desktop $old
+  if (Test-Path $oldPath) { Remove-Item -LiteralPath $oldPath -Force }
 }
-New-Shortcut 'LLM - start'           'up'   $startIcon 'Start the local model and open it to the laptop over Tailscale'
-New-Shortcut 'LLM - stop (free GPU)' 'down' $stopIcon  'Stop the local model and free the GPU'
