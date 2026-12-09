@@ -1,9 +1,9 @@
-# One-screen WPF manager for the local llama-server. Deployed beside llmctl.ps1.
+﻿# One-screen WPF manager for the local llama-server. Deployed beside llmctl.ps1.
 param([string]$Root = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
-$cfg = Get-Content (Join-Path $Root 'server.json') -Raw | ConvertFrom-Json
+$cfg = Get-Content (Join-Path $Root 'server.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($cfg.profiles) {
   $defaultProfile = $cfg.profile
   if (-not $defaultProfile) { $defaultProfile = @($cfg.profiles.PSObject.Properties.Name)[0] }
@@ -14,8 +14,10 @@ if ($cfg.profiles) {
 $port = [int]$cfg.port
 $pidFile = Join-Path $Root 'run\server.pid'
 $actionLog = Join-Path $Root 'logs\manager-action.log'
-$script:previousTokens = $null
-$script:previousAt = $null
+$script:speedTask = $null
+$script:speedDecoded = 0
+$script:speedAt = $null
+$script:lastSpeed = $null
 $script:waitingToStop = $false
 $script:stopRequested = $false
 $script:actionProcess = $null
@@ -26,10 +28,10 @@ $script:serverWasReady = $false
 $script:refreshErrorShown = $false
 $script:recentEvents = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
 
-[xml]$xaml = Get-Content -Path (Join-Path $Root 'llm-manager.xaml') -Raw
+[xml]$xaml = Get-Content -Path (Join-Path $Root 'llm-manager.xaml') -Raw -Encoding UTF8
 $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [System.Windows.Markup.XamlReader]::Load($reader)
-foreach ($name in 'StatusDot','StatusText','ModelName','LoadProgress','ProfileBox','StartButton','StopButton','VramText','VramProgress','GpuText','SpeedText','ContextText','RequestsText','UptimeText','PidText','EndpointText','TaskTitle','ActivityLog','TaskDetail','EventList','FooterText') {
+foreach ($name in 'StatusDot','StatusText','ModelName','LoadProgress','ProfileBox','StartButton','StopButton','VramText','VramProgress','GpuText','SpeedText','SpeedNote','ContextText','RequestsText','UptimeText','PidText','EndpointText','TaskTitle','ActivityLog','TaskDetail','EventList','FooterText') {
   Set-Variable -Scope Script -Name $name -Value $window.FindName($name)
 }
 $EventList.ItemsSource = $script:recentEvents
@@ -66,14 +68,6 @@ function Get-ApiKey {
   return $null
 }
 
-function Get-Metric([string]$metrics, [string]$name) {
-  $match = [regex]::Match($metrics, '(?m)^' + [regex]::Escape($name) + '(?:\{[^}]*\})?\s+([0-9.eE+\-]+)')
-  if ($match.Success) {
-    try { return [double]::Parse($match.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) } catch {}
-  }
-  return $null
-}
-
 function Get-StartupFailureMessage {
   if (Test-Path $actionLog) {
     $lines = @(Get-Content $actionLog -Tail 30 -ErrorAction SilentlyContinue)
@@ -92,6 +86,9 @@ function Set-ViewForState([string]$state, $process, [bool]$ready, $activeSlots) 
   $StartButton.IsEnabled = -not $process -and -not $isActionRunning -and -not $script:waitingToStop
   $ProfileBox.IsEnabled = -not $process -and -not $isActionRunning -and -not $script:waitingToStop
   $StopButton.IsEnabled = [bool]$process -and -not $script:stopRequested -and -not $script:waitingToStop
+  # One action button at a time: Start while the server is down, Stop while it is up.
+  $StartButton.Visibility = if ($process) { 'Collapsed' } else { 'Visible' }
+  $StopButton.Visibility = if ($process) { 'Visible' } else { 'Collapsed' }
 
   switch ($state) {
     'starting' {
@@ -123,7 +120,8 @@ function Set-ViewForState([string]$state, $process, [bool]$ready, $activeSlots) 
       $promptTokens = 0
       $generatedTokens = 0
       if ($null -ne $slot.n_prompt_tokens) { $promptTokens = [long]$slot.n_prompt_tokens }
-      if ($null -ne $slot.n_decoded) { $generatedTokens = [long]$slot.n_decoded }
+      $decoded = @($slot.next_token)[0].n_decoded
+      if ($null -ne $decoded) { $generatedTokens = [long]$decoded }
       $StatusText.Text = 'Generating'
       $StatusDot.Fill = '#38BDF8'
       $TaskTitle.Text = 'Generating response'
@@ -207,11 +205,41 @@ function Add-StateEvents([string]$state, $activeSlots) {
   }
 }
 
+# Generation speed from the decoded-token counter of the active slot (the /metrics totals only move when a request ends).
+function Update-Speed($active, [bool]$ready) {
+  if (-not $ready) {
+    $script:speedTask = $null; $script:lastSpeed = $null
+    $SpeedText.Text = [string][char]0x2014; $SpeedNote.Text = 'model not ready'
+    return
+  }
+  if (-not $active.Count) {
+    $script:speedTask = $null
+    if ($null -ne $script:lastSpeed) { $SpeedText.Text = '{0:N1} tok/s' -f $script:lastSpeed; $SpeedNote.Text = 'last response' }
+    else { $SpeedText.Text = 'Idle'; $SpeedNote.Text = 'waiting for a request' }
+    return
+  }
+  $slot = $active[0]
+  $decoded = [long]0
+  $tokens = @($slot.next_token)[0]
+  if ($tokens -and $null -ne $tokens.n_decoded) { $decoded = [long]$tokens.n_decoded }
+  $now = Get-Date
+  if ($script:speedTask -ne $slot.id_task) {
+    $script:speedTask = $slot.id_task; $script:speedDecoded = $decoded; $script:speedAt = $now
+    $SpeedText.Text = [string][char]0x2014; $SpeedNote.Text = 'reading the prompt'
+    return
+  }
+  $elapsed = ($now - $script:speedAt).TotalSeconds
+  if ($elapsed -gt 0 -and $decoded -gt $script:speedDecoded) {
+    $script:lastSpeed = ($decoded - $script:speedDecoded) / $elapsed
+    $SpeedText.Text = '{0:N1} tok/s' -f $script:lastSpeed; $SpeedNote.Text = 'tokens per second'
+  } elseif ($decoded -eq 0) { $SpeedText.Text = [string][char]0x2014; $SpeedNote.Text = 'reading the prompt' }
+  $script:speedDecoded = $decoded; $script:speedAt = $now
+}
+
 function Refresh-Dashboard {
   $process = Get-ServerProcess
   $ready = $false
   $slots = @()
-  $metrics = ''
   $active = @()
   if ($process) {
     try { $ready = (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2).StatusCode -eq 200 } catch {}
@@ -220,10 +248,9 @@ function Refresh-Dashboard {
       $key = Get-ApiKey
       if ($key) { $headers.Authorization = "Bearer $key" }
       try { $slots = @(Invoke-RestMethod -Uri "http://127.0.0.1:$port/slots" -Headers $headers -TimeoutSec 2) } catch { $slots = @() }
-      try { $metrics = [string](Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/metrics" -Headers $headers -TimeoutSec 2).Content } catch {}
     }
   }
-  $active = @($slots | Where-Object { $_.state -match 'processing|generating' })
+  $active = @($slots | Where-Object { $_.is_processing -eq $true })
   if ($script:stopRequested -and -not $process -and (-not $script:actionProcess -or $script:actionProcess.HasExited)) {
     $script:stopRequested = $false
     $script:waitingToStop = $false
@@ -259,17 +286,7 @@ function Refresh-Dashboard {
     $VramProgress.Value = 0
   }
 
-  $predictedTotal = Get-Metric $metrics 'llamacpp:tokens_predicted_total'
-  if ($null -eq $predictedTotal) { $predictedTotal = Get-Metric $metrics 'llamacpp:tokens_predicted' }
-  if ($null -ne $predictedTotal -and $null -ne $script:previousTokens -and $script:previousAt) {
-    $elapsed = ((Get-Date) - $script:previousAt).TotalSeconds
-    if ($elapsed -gt 0 -and $predictedTotal -ge $script:previousTokens) {
-      $speed = ($predictedTotal - $script:previousTokens) / $elapsed
-      $SpeedText.Text = '{0:N1} tok/s' -f $speed
-    }
-  } elseif ($ready -and -not $active.Count) { $SpeedText.Text = 'Idle' }
-  elseif (-not $ready) { $SpeedText.Text = '—' }
-  if ($null -ne $predictedTotal) { $script:previousTokens = $predictedTotal; $script:previousAt = Get-Date }
+  Update-Speed $active $ready
 
   if ($script:waitingToStop -and $ready -and -not $active.Count) {
     $script:waitingToStop = $false
@@ -323,7 +340,7 @@ $StopButton.Add_Click({
     [void][System.Windows.MessageBox]::Show("Could not check active requests. The server was left running. $($_.Exception.Message)",'Could not check server status','OK','Warning')
     return
   }
-  $active = @($slots | Where-Object { $_.state -match 'processing|generating' })
+  $active = @($slots | Where-Object { $_.is_processing -eq $true })
   if ($active.Count) {
     $choice = [System.Windows.MessageBox]::Show("A request is in progress ($($active.Count) active). Yes — wait for it to finish, then stop. No — interrupt it and stop now. Cancel — leave the model running.",'Safe shutdown','YesNoCancel','Warning')
     if ($choice -eq 'Cancel') { return }
