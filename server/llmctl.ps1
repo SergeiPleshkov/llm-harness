@@ -156,6 +156,9 @@ function Start-Server {
     # MCP also switches the CORS default to localhost. The web UI is same-origin (also from the laptop), so it is unaffected.
     $srvArgs += @('--mcp-servers-config', (Write-McpConfig))
   }
+  # Optional "corsOrigin" in server.json: ONE origin allowed to call the API from a browser/webview (e.g. the Pluely
+  # desktop app, http://tauri.localhost). A list is not supported: this build sends it verbatim as one header value.
+  if ($cfg.corsOrigin) { $srvArgs += @('--cors-origins', [string]$cfg.corsOrigin) }
   $p = Start-Process -FilePath $cfg.bin -ArgumentList $srvArgs -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog -WorkingDirectory (Split-Path $cfg.bin)
   Set-Content -Path $PidFile -Value $p.Id -Encoding ASCII
