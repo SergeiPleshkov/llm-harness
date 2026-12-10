@@ -14,7 +14,7 @@
       "bin": "C:\\llm\\bin\\b13001\\llama-server.exe",
       "model": "C:\\llm\\models\\qwen4\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
       "mmproj": "C:\\llm\\models\\qwen4\\mmproj-Qwen4-35B-A3B-Q8_0.gguf",
-      "mmprojOffload": false,
+      "mmprojOffload": true,
       "cpuTensors": [
         "per_layer_token_embd"
       ],

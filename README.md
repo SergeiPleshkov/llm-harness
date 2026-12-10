@@ -54,11 +54,11 @@ Tailscale interface only.
 
 - RTX 5090 (32 GB), Ryzen 7 7800X3D, 64 GB RAM, Windows 11; MacBook Pro as the laptop.
 - llama.cpp b13001 (CUDA 13.x), [ggml-org/Qwen4-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF):
-  `Q4_K_M` + `mmproj` Q8_0 (vision, kept on the CPU) + the `MTP` draft for speculative decoding (depth 2). It is a
+  `Q4_K_M` + `mmproj` Q8_0 (vision, on the GPU: about 1 GiB of VRAM, a screenshot answer takes about 1 s instead of 17-19 s on the CPU) + the `MTP` draft for speculative decoding (depth 2). It is a
   35B mixture-of-experts model with about 3B active parameters. The 13 GiB `per_layer_token_embd` table is only
   looked up, so it stays in system RAM (`-ot per_layer_token_embd=CPU`); the rest is about 20 GiB on the GPU.
 - One slot of 262144 tokens, q8_0 KV cache (only 10 of its 40 layers use full attention, about 10 KiB of KV per
-  token): about 28 GiB of VRAM in use, about 230 tokens/s generation at a short context and about 120 tokens/s at
+  token): about 29 GiB of VRAM in use, about 230 tokens/s generation at a short context and about 120 tokens/s at
   250K tokens, prefill 6-7K tokens/s. Thinking stays on; `reasoningBudget` caps a runaway thought at 24K tokens.
 - Qwen Code is told the real limits in `~/.qwen/settings.json`: `contextWindowSize` 229376 and `max_tokens` 32768, so
   a prompt plus its answer always fits the slot and compaction (at 80%) starts long before the server would refuse.
