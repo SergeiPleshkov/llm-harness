@@ -21,6 +21,10 @@ $script:lastSpeed = $null
 $script:waitingToStop = $false
 $script:stopRequested = $false
 $script:actionProcess = $null
+$script:actionStartedAt = $null
+$script:actionTimeout = 60
+$debugLog = Join-Path $Root 'logs\manager-debug.log'
+$script:lastDebugLine = $null
 $script:lastServerState = $null
 $script:lastRequestKey = $null
 $script:lastReportedActionId = $null
@@ -53,6 +57,37 @@ function Add-ManagerEvent([string]$message) {
   while ($script:recentEvents.Count -gt 30) { $script:recentEvents.RemoveAt($script:recentEvents.Count - 1) }
 }
 
+function Write-StateTrace([string]$line) {
+  # State trace for diagnosing a stuck button: one line per change, trimmed so it never grows.
+  if ($line -eq $script:lastDebugLine) { return }
+  $script:lastDebugLine = $line
+  try {
+    New-Item -ItemType Directory -Force -Path (Split-Path $debugLog) | Out-Null
+    if ((Test-Path $debugLog) -and (Get-Item $debugLog).Length -gt 200KB) { Get-Content $debugLog -Tail 200 | Set-Content $debugLog -Encoding UTF8 }
+    Add-Content -Path $debugLog -Value ("{0} {1}" -f (Get-Date).ToString('HH:mm:ss'), $line) -Encoding UTF8
+  } catch {}
+}
+
+# A llmctl action counts as running only until it exits or its time limit passes, so a hung child can never lock the buttons.
+function Test-ActionRunning {
+  if (-not $script:actionProcess) { return $false }
+  if ($script:actionProcess.HasExited) { return $false }
+  if ($script:actionStartedAt -and ((Get-Date) - $script:actionStartedAt).TotalSeconds -gt $script:actionTimeout) {
+    try { Stop-Process -Id $script:actionProcess.Id -Force -ErrorAction SilentlyContinue } catch {}
+    Add-ManagerEvent 'A background action took too long and was cancelled.'
+    return $false
+  }
+  return $true
+}
+
+function Start-LlmctlAction([string[]]$llmctlArgs, [int]$timeoutSeconds) {
+  $arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'llmctl.ps1')) + $llmctlArgs
+  $script:actionProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $actionLog -RedirectStandardError ($actionLog + '.err') -PassThru
+  $null = $script:actionProcess.Handle   # keeps the handle open so ExitCode is readable after the process ends
+  $script:actionStartedAt = Get-Date
+  $script:actionTimeout = $timeoutSeconds
+}
+
 function Get-ServerProcess {
   if (-not (Test-Path $pidFile)) { return $null }
   try {
@@ -82,7 +117,7 @@ function Get-StartupFailureMessage {
 }
 
 function Set-ViewForState([string]$state, $process, [bool]$ready, $activeSlots) {
-  $isActionRunning = $script:actionProcess -and -not $script:actionProcess.HasExited
+  $isActionRunning = Test-ActionRunning
   $StartButton.IsEnabled = -not $process -and -not $isActionRunning -and -not $script:waitingToStop
   $ProfileBox.IsEnabled = -not $process -and -not $isActionRunning -and -not $script:waitingToStop
   $StopButton.IsEnabled = [bool]$process -and -not $script:stopRequested -and -not $script:waitingToStop
@@ -251,12 +286,14 @@ function Refresh-Dashboard {
     }
   }
   $active = @($slots | Where-Object { $_.is_processing -eq $true })
-  if ($script:stopRequested -and -not $process -and (-not $script:actionProcess -or $script:actionProcess.HasExited)) {
+  $actionRunning = Test-ActionRunning
+  if ($script:stopRequested -and -not $process -and -not $actionRunning) {
     $script:stopRequested = $false
     $script:waitingToStop = $false
   }
+  if ($script:waitingToStop -and -not $process) { $script:waitingToStop = $false }
   if ($script:stopRequested) { $state = 'stopping' }
-  elseif (-not $process -and $script:actionProcess -and -not $script:actionProcess.HasExited) { $state = 'starting' }
+  elseif (-not $process -and $actionRunning) { $state = 'starting' }
   elseif (-not $process) { $state = 'offline' }
   elseif (-not $ready) { $state = 'loading' }
   elseif ($active.Count -gt 0) { $state = 'busy' }
@@ -270,6 +307,7 @@ function Refresh-Dashboard {
   }
   Add-StateEvents $state $active
   Set-ViewForState $state $process $ready $active
+  Write-StateTrace ("state=$state server=$(if ($process) { $process.Id } else { 'none' }) ready=$ready active=$($active.Count) stopReq=$($script:stopRequested) waiting=$($script:waitingToStop) action=$actionRunning start=$($StartButton.IsEnabled)")
 
   $gpu = $null
   try { $gpu = (& nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ',' } catch {}
@@ -296,7 +334,7 @@ function Refresh-Dashboard {
 
 function Start-StopAction {
   $script:stopRequested = $true
-  $script:actionProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'llmctl.ps1'),'down') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $actionLog -RedirectStandardError ($actionLog + '.err') -PassThru
+  Start-LlmctlAction @('down') 60
   Add-ManagerEvent 'Stopping the server and releasing GPU memory.'
   $FooterText.Text = 'Stopping model…'
 }
@@ -309,14 +347,14 @@ $ProfileBox.Add_SelectionChanged({
   }
 })
 $StartButton.Add_Click({
-  if ($script:actionProcess -and -not $script:actionProcess.HasExited) { return }
+  if (Test-ActionRunning) { return }
   $script:waitingToStop = $false
   $script:stopRequested = $false
   $script:serverWasReady = $false
   $script:lastReportedActionId = $null
-  $arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'llmctl.ps1'),'up')
-  if ($ProfileBox.SelectedItem -and $cfg.profiles) { $arguments += @('-Profile', $ProfileBox.SelectedItem.ToString()) }
-  $script:actionProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $actionLog -RedirectStandardError ($actionLog + '.err') -PassThru
+  $upArgs = @('up')
+  if ($ProfileBox.SelectedItem -and $cfg.profiles) { $upArgs += @('-Profile', $ProfileBox.SelectedItem.ToString()) }
+  Start-LlmctlAction $upArgs 420
   $FooterText.Text = 'Starting model…'
   Refresh-Dashboard
 })
