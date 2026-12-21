@@ -17,16 +17,9 @@ param(
 $ErrorActionPreference = 'Stop'
 # llmctl is deployed next to its server.json (by install-shortcuts.ps1).
 $Root         = $PSScriptRoot
-$cfg          = Get-Content (Join-Path $Root 'server.json') -Raw | ConvertFrom-Json
-# Profiles: settings shared by every model stay at the top level, model-specific ones live in profiles.<name> and
-# override them. A server.json without "profiles" works as before.
-if ($cfg.profiles) {
-  if (-not $Profile) { $Profile = $cfg.profile }
-  if (-not $Profile) { $Profile = @($cfg.profiles.PSObject.Properties.Name)[0] }
-  $sel = $cfg.profiles.$Profile
-  if (-not $sel) { Write-Host "Error: no profile '$Profile' in server.json (have: $(@($cfg.profiles.PSObject.Properties.Name) -join ', '))" -ForegroundColor Red; exit 1 }
-  foreach ($prop in $sel.PSObject.Properties) { $cfg | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force }
-}
+. (Join-Path $Root 'manager-core.ps1')
+try { $cfg = Read-ServerConfig $Root $Profile } catch { Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+if (-not $Profile) { $Profile = $cfg.profile }
 $PidFile      = Join-Path $Root 'run\server.pid'
 $LogDir       = Join-Path $Root 'logs'
 $ErrLog       = Join-Path $LogDir 'server.err.log'
@@ -105,22 +98,11 @@ function Show-Vram {
   Write-Host ("VRAM: {0:N1} of {1:N1} GiB used, {2:N1} GiB free" -f ($used / 1024), ($total / 1024), (($total - $used) / 1024))
 }
 
-function Write-McpConfig {
-  # llama-server spawns these MCP servers itself (stdio); the web UI shows their tools as web_search / web_fetch.
-  foreach ($f in $cfg.mcp.node, $cfg.mcp.web) { if (-not (Test-Path $f)) { throw "missing file: $f" } }
-  $path = Join-Path $Root 'run\mcp.json'
-  $web = @{ command = $cfg.mcp.node; args = @($cfg.mcp.web); timeout_ms = [int]$cfg.mcp.timeoutMs
-            env = @{ WEB_MCP_LOG = (Join-Path $LogDir 'web-mcp.jsonl') } }
-  [IO.File]::WriteAllText($path, (@{ mcpServers = @{ web = $web } } | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-  return $path
-}
-
 function Start-Server {
   # Returns $true once the server answers /health.
   if (Get-ServerProc) { Write-Host 'server is already running'; return $true }
-  $need = @($cfg.bin, $cfg.model, $cfg.mmproj, $cfg.apiKeyFile)
-  if ($Mtp -or $cfg.mtp.enabled) { $need += $cfg.mtp.model }
-  foreach ($f in $need) { if (-not (Test-Path $f)) { throw "missing file: $f" } }
+  $useMtp = [bool]($Mtp -or $cfg.mtp.enabled)
+  foreach ($f in (Get-ServerFiles $cfg $useMtp)) { if (-not (Test-Path $f)) { throw "missing file: $f" } }
   New-Item -ItemType Directory -Force (Split-Path $PidFile), $LogDir | Out-Null
   foreach ($l in $ErrLog, $OutLog) { if (Test-Path $l) { Move-Item $l "$l.prev" -Force } }
 
@@ -129,36 +111,8 @@ function Start-Server {
     $ts = Get-TailscaleIp
     if ($ts) { $hosts += $ts } else { Write-Warning 'no Tailscale address: the server will only be reachable from this PC' }
   }
-  $srvArgs = @(
-    '-m', $cfg.model, '--mmproj', $cfg.mmproj, '--alias', $cfg.alias,
-    '--host', ($hosts -join ','), '--port', [string]$cfg.port,
-    '-ngl', 'all', '-fa', 'on', '-ctk', $cfg.kvType, '-ctv', $cfg.kvType,
-    '--jinja', '--api-key-file', $cfg.apiKeyFile, '--metrics'
-  )
-  if ($cfg.slotCtx) {
-    # Every slot gets its own guaranteed context: one request can never starve the other of KV space.
-    $srvArgs += @('-np', [string]$cfg.slots, '--kv-unified-per-slot', [string]$cfg.slotCtx)
-  } else {
-    $srvArgs += @('-c', [string]$cfg.ctx, '-np', [string]$cfg.slots, '-kvu')
-  }
-  if ($cfg.mmprojOffload -eq $false) { $srvArgs += '--no-mmproj-offload' }
-  # Tensors kept in system RAM (e.g. the big per-layer embedding lookup table of Qwen4: not worth VRAM).
-  foreach ($t in @($cfg.cpuTensors)) { if ($t) { $srvArgs += @('-ot', "$t=CPU") } }
-  if ($cfg.reasoningBudget) {
-    $srvArgs += @('--reasoning-budget', [string]$cfg.reasoningBudget)
-    if ($cfg.reasoningBudgetMessage) { $srvArgs += @('--reasoning-budget-message', ('"' + $cfg.reasoningBudgetMessage + '"')) }  # Start-Process does not quote arguments
-  }
-  if ($null -ne $cfg.cacheRamMiB) { $srvArgs += @('--cache-ram', [string]$cfg.cacheRamMiB) }
-  if ($Mtp -or $cfg.mtp.enabled) {
-    $srvArgs += @('--spec-type', 'draft-mtp', '--spec-draft-model', $cfg.mtp.model, '--spec-draft-n-max', [string]$cfg.mtp.nMax)
-  }
-  if ($cfg.mcp.enabled) {
-    # MCP also switches the CORS default to localhost. The web UI is same-origin (also from the laptop), so it is unaffected.
-    $srvArgs += @('--mcp-servers-config', (Write-McpConfig))
-  }
-  # Optional "corsOrigin" in server.json: ONE origin allowed to call the API from a browser/webview (e.g. the Pluely
-  # desktop app, http://tauri.localhost). A list is not supported: this build sends it verbatim as one header value.
-  if ($cfg.corsOrigin) { $srvArgs += @('--cors-origins', [string]$cfg.corsOrigin) }
+  $mcp = if ($cfg.mcp.enabled) { Write-McpConfig $cfg $Root } else { '' }
+  $srvArgs = Join-CommandLine (Get-ServerArgs $cfg ($hosts -join ',') ([string]$cfg.port) $useMtp $mcp)
   $p = Start-Process -FilePath $cfg.bin -ArgumentList $srvArgs -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog -WorkingDirectory (Split-Path $cfg.bin)
   Set-Content -Path $PidFile -Value $p.Id -Encoding ASCII

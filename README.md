@@ -23,7 +23,9 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
   is shown by the CLI); Continue gets a direct Qwen chat and Agent mode (set tool policies to "Automatic" for
   unattended work).
-- **LLM Manager**: one desktop window to load a model, watch GPU memory and generation activity, follow clear server events, and safely stop the server.
+- **LLM Manager**: a tray program on the desktop. Models load on request and unload after 5 idle minutes. When a game
+  starts, the model is unloaded at once and requests are refused until 2 minutes after the game closes. One button frees
+  the GPU for anything else.
 
 ## How it works
 
@@ -70,12 +72,15 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 
 | Path | What |
 |---|---|
-| `server/llmctl.ps1` | start/stop/status of llama-server (manager controls use `up` and `down`) |
-| `server/llm-manager.ps1` | Windows dashboard for model loading, active requests, GPU stats and safe shutdown |
-| `server/llm-manager.xaml` | one-screen dashboard layout and styles |
-| `server/llm-manager.vbs` | launches the dashboard without showing a PowerShell console |
+| `server/llmctl.ps1` | start/stop/status of llama-server without llama-swap, for diagnostics |
+| `server/llm-manager.ps1` | tray program: owns llama-swap, watches for games, shows the window |
+| `server/manager-core.ps1` | shared rules: llama-server command line, llama-swap config, game detection, modes |
+| `server/native.cs` | Windows calls: process list, full-screen check, job object, NVML, llama-swap events |
+| `server/llm-manager.xaml` | window layout |
+| `server/llm-manager.vbs` | launches the manager without showing a PowerShell console |
+| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) |
 | `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
-| `server/install-shortcuts.ps1` | deploys llmctl, dashboard, config and MCP server to `C:\llm`, creates the desktop manager shortcut |
+| `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, creates the desktop and logon shortcuts, sets up `tailscale serve` |
 | `server/mcp/web.mjs` | MCP server for the web chat: `web_search`, `web_fetch` |
 | `server/bench.ps1` | decode, prefill, tool-call and vision checks |
 | `harness/hooks/` | SessionStart (status + delegation policy), PreToolUse(Read) (big files -> shunt) |
@@ -112,16 +117,23 @@ test suite.
    ```
    If Windows asks whether to allow `llama-server.exe`, do not press Cancel: that creates block rules
    (`llmctl` warns when it finds them).
-6. Deploy and create the shortcuts:
+6. Download the Windows build of [llama-swap](https://github.com/mostlygeek/llama-swap/releases) (v285 or newer) and
+   unpack it into `C:\llm\bin\llama-swap`.
+7. Deploy and create the shortcuts:
    ```powershell
    powershell -ExecutionPolicy Bypass -File server\install-shortcuts.ps1
    ```
    `-Root D:\llm` installs elsewhere; then change the paths in `server.json` too, and after step 2 the `keyFile` in
    `~/.llm-harness/config.json`.
-7. Open **LLM Manager** on the desktop to start or stop the model and monitor it. Starting also brings Tailscale up
-   and checks the firewall. If a request is active when you stop, choose to wait for it to finish or stop immediately.
-   From a terminal:
-   `powershell -ExecutionPolicy Bypass -File C:\llm\llmctl.ps1 up|down|status|logs`.
+8. Open **LLM Manager** once; after that it starts in the tray at logon, without loading a model. It finds games by
+   their Steam, Epic or Riot folder, and otherwise by a full-screen program that keeps the GPU busy for 5 seconds.
+   Wrong guesses are fixed in the tray menu: "Это игра" / "Это не игра". Its log is `C:\llm\logs\manager.log`.
+
+   llama-swap listens on this PC only, and `tailscale serve` passes the laptop's requests to it at the same address as
+   before. The web chat is at `http://127.0.0.1:8080/upstream/heavy/`.
+
+   To run the model without the manager, choose "Выход" in the tray and use
+   `powershell -ExecutionPolicy Bypass -File C:\llm\llmctl.ps1 up|down|status|logs`. Nothing watches for games then.
 
 ### 2. Claude Code on the desktop
 
@@ -182,7 +194,7 @@ Update later with `git pull`: hooks and skills point into the repo.
 
 | File | Machine | Purpose |
 |---|---|---|
-| `C:\llm\server.json` | desktop | llama-server settings (deployed from `server/server.json`) |
+| `C:\llm\server.json` | desktop | llama-server settings (deployed from `server/server.json`). Optional for the manager: `idleUnloadSeconds` (300), `gameCooldownSeconds` (120), `swapBin` |
 | `~/.llm-harness/config.json` | both | endpoint(s) for hooks, qexec and shunt: `url`, `model`, `keyFile` / `keyCommand` / `keyEnv` |
 | `~/.llm-harness/client.json` | both | endpoint for `ask` and the Continue installer |
 | `harness/hooks/delegation-policy.md` | both | what Claude delegates while the local model is up |

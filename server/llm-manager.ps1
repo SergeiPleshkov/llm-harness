@@ -1,412 +1,382 @@
-﻿# One-screen WPF manager for the local llama-server. Deployed beside llmctl.ps1.
-param([string]$Root = $PSScriptRoot)
+﻿# LLM Manager: a tray program that owns llama-swap and keeps the GPU free while a game runs.
+#   - Models load on request and unload when idle (llama-swap); nothing is started by hand.
+#   - A game pauses llama-swap: the model is unloaded at once and requests are refused until the game closes.
+#   - Fail safe: llama-swap runs inside this process's job object, so without this watcher no model can load.
+#   - While a game runs only the game's own process is checked: no GPU queries, no notifications.
+# Deployed by install-shortcuts.ps1. -Tray starts without opening the window (used at logon).
+param([string]$Root = $PSScriptRoot, [switch]$Tray)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
-$cfg = Get-Content (Join-Path $Root 'server.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($cfg.profiles) {
-  $defaultProfile = $cfg.profile
-  if (-not $defaultProfile) { $defaultProfile = @($cfg.profiles.PSObject.Properties.Name)[0] }
-  $profileCfg = $cfg.profiles.$defaultProfile
-  if (-not $profileCfg) { throw "The selected profile '$defaultProfile' is not in server.json." }
-  foreach ($prop in $profileCfg.PSObject.Properties) { $cfg | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force }
-}
-$port = [int]$cfg.port
-$pidFile = Join-Path $Root 'run\server.pid'
-$actionLog = Join-Path $Root 'logs\manager-action.log'
+$created = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Local\LlmManager', [ref]$created)
+$showSignal = New-Object System.Threading.EventWaitHandle($false, 'AutoReset', 'Local\LlmManagerShow')
+if (-not $created) { [void]$showSignal.Set(); exit }   # already running: ask that one to open its window
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+Add-Type -Path (Join-Path $Root 'native.cs')
+. (Join-Path $Root 'manager-core.ps1')
+
+$SUSPECT_LOAD = 30         # percent of the 3D engine that makes a full-screen program a game
+$SUSPECT_SECONDS = 5
+$PAUSE_TIMEOUT_MS = 5000   # after that llama-swap is killed together with the model
+
+New-Item -ItemType Directory -Force (Join-Path $Root 'run'), (Join-Path $Root 'logs') | Out-Null
+$userFile = Join-Path $Root 'run\manager.json'
+$eventLog = Join-Path $Root 'logs\manager.log'
+$swapLog = Join-Path $Root 'logs\llama-swap.log'
+
+$settings = Read-ServerConfig $Root
+$cooldown = 120                  # seconds after a game closes: one that restarts must not meet a loading model
+if ($null -ne $settings.gameCooldownSeconds) { $cooldown = [int]$settings.gameCooldownSeconds }
+
+$script:mode = New-Mode
+$script:watch = New-Object LlmManager.ProcessWatch
+$script:suspect = $null          # { Id; Path; Task } while a full-screen program is being measured
+$script:suspectRetry = @{}       # process id -> when it may be measured again
+$script:swap = $null             # LlmManager.OwnedProcess
+$script:client = $null           # LlmManager.SwapClient
+$script:swapStarted = $null
+$script:applied = ''             # last confirmed 'pause' or 'resume'
+$script:request = $null          # { Action; Task } in progress
+$script:fault = ''
+$script:models = @()
+$script:inflight = [ordered]@{}
+$script:speed = 0.0
 $script:speedTask = $null
-$script:speedDecoded = 0
-$script:speedAt = $null
-$script:lastSpeed = $null
-$script:waitingToStop = $false
-$script:stopRequested = $false
-$script:actionProcess = $null
-$script:actionStartedAt = $null
-$script:actionTimeout = 60
-$debugLog = Join-Path $Root 'logs\manager-debug.log'
-$script:lastDebugLine = $null
-$script:lastServerState = $null
-$script:lastRequestKey = $null
-$script:lastReportedActionId = $null
-$script:serverWasReady = $false
-$script:refreshErrorShown = $false
-$script:recentEvents = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+$script:memory = $null           # LlmManager.VideoMemory, only while the window shows it
+$script:memoryText = ''
+$script:window = $null
+$script:ui = @{}
+$script:tick = 0
+$script:trayState = ''
 
-[xml]$xaml = Get-Content -Path (Join-Path $Root 'llm-manager.xaml') -Raw -Encoding UTF8
-$reader = New-Object System.Xml.XmlNodeReader $xaml
-$window = [System.Windows.Markup.XamlReader]::Load($reader)
-foreach ($name in 'StatusDot','StatusText','ModelName','LoadProgress','ProfileBox','StartButton','StopButton','VramText','VramProgress','GpuText','SpeedText','SpeedNote','ContextText','RequestsText','UptimeText','PidText','EndpointText','TaskTitle','ActivityLog','TaskDetail','EventList','FooterText') {
-  Set-Variable -Scope Script -Name $name -Value $window.FindName($name)
-}
-$EventList.ItemsSource = $script:recentEvents
-$windowIcon = Join-Path $Root 'icons\llm-manager.ico'
-if (Test-Path $windowIcon) { try { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]$windowIcon) } catch {} }
-
-if ($cfg.profiles) {
-  foreach ($name in $cfg.profiles.PSObject.Properties.Name) { [void]$ProfileBox.Items.Add($name) }
-  if ($ProfileBox.Items.Count -gt 0) { $ProfileBox.SelectedItem = $defaultProfile }
-} else {
-  [void]$ProfileBox.Items.Add('default')
-  $ProfileBox.SelectedIndex = 0
-}
-$ModelName.Text = if ($cfg.alias) { [string]$cfg.alias } else { [IO.Path]::GetFileName([string]$cfg.model) }
-
-function Add-ManagerEvent([string]$message) {
-  if ([string]::IsNullOrWhiteSpace($message)) { return }
-  $script:recentEvents.Insert(0, [pscustomobject]@{ Time = (Get-Date).ToString('HH:mm:ss'); Message = $message })
-  while ($script:recentEvents.Count -gt 30) { $script:recentEvents.RemoveAt($script:recentEvents.Count - 1) }
-}
-
-function Write-StateTrace([string]$line) {
-  # State trace for diagnosing a stuck button: one line per change, trimmed so it never grows.
-  if ($line -eq $script:lastDebugLine) { return }
-  $script:lastDebugLine = $line
+function Write-Event([string]$Text) {
   try {
-    New-Item -ItemType Directory -Force -Path (Split-Path $debugLog) | Out-Null
-    if ((Test-Path $debugLog) -and (Get-Item $debugLog).Length -gt 200KB) { Get-Content $debugLog -Tail 200 | Set-Content $debugLog -Encoding UTF8 }
-    Add-Content -Path $debugLog -Value ("{0} {1}" -f (Get-Date).ToString('HH:mm:ss'), $line) -Encoding UTF8
+    if ((Test-Path $eventLog) -and (Get-Item $eventLog).Length -gt 500KB) { (Get-Content $eventLog -Tail 500 -Encoding UTF8) | Set-Content $eventLog -Encoding UTF8 }
+    Add-Content $eventLog ('{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $Text) -Encoding UTF8
   } catch {}
 }
 
-# A llmctl action counts as running only until it exits or its time limit passes, so a hung child can never lock the buttons.
-function Test-ActionRunning {
-  if (-not $script:actionProcess) { return $false }
-  if ($script:actionProcess.HasExited) { return $false }
-  if ($script:actionStartedAt -and ((Get-Date) - $script:actionStartedAt).TotalSeconds -gt $script:actionTimeout) {
-    try { Stop-Process -Id $script:actionProcess.Id -Force -ErrorAction SilentlyContinue } catch {}
-    Add-ManagerEvent 'A background action took too long and was cancelled.'
-    return $false
-  }
-  return $true
-}
+# --- the user's own marks and the manual pause -----------------------------------------------------------------------
 
-function Start-LlmctlAction([string[]]$llmctlArgs, [int]$timeoutSeconds) {
-  $arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'llmctl.ps1')) + $llmctlArgs
-  $script:actionProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $actionLog -RedirectStandardError ($actionLog + '.err') -PassThru
-  $null = $script:actionProcess.Handle   # keeps the handle open so ExitCode is readable after the process ends
-  $script:actionStartedAt = Get-Date
-  $script:actionTimeout = $timeoutSeconds
-}
-
-function Get-ServerProcess {
-  if (-not (Test-Path $pidFile)) { return $null }
+$script:gameExes = @(); $script:notGameExes = @()
+if (Test-Path $userFile) {
   try {
-    $id = [int]((Get-Content $pidFile -Raw).Trim())
-    $process = Get-Process -Id $id -ErrorAction Stop
-    if ($process.ProcessName -eq 'llama-server') { return $process }
-  } catch {}
+    $saved = Get-Content $userFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $script:gameExes = @($saved.games | Where-Object { $_ })
+    $script:notGameExes = @($saved.notGames | Where-Object { $_ })
+    $script:mode.Manual = [bool]$saved.paused
+  } catch { Write-Event "manager.json is unreadable, ignored: $($_.Exception.Message)" }
+}
+function Save-User {
+  @{ games = @($script:gameExes); notGames = @($script:notGameExes); paused = $script:mode.Manual } | ConvertTo-Json | Set-Content $userFile -Encoding UTF8
+}
+
+function Read-GameFolders {
+  $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+  $script:folders = @(Get-SteamGames $steam) + @(Get-EpicGames (Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests')) +
+                    @(Get-RiotGames (Join-Path $env:SystemDrive '\Riot Games'))
+}
+
+# --- games -----------------------------------------------------------------------------------------------------------
+
+function Find-RunningGame {
+  $game = $script:mode.Game
+  if ($script:mode.Name -eq 'game' -and [LlmManager.ProcessWatch]::PathOf($game.Id) -eq $game.Path) { return $game }
+  $found = Find-Game ($script:watch.Scan()) $script:folders $script:gameExes $script:notGameExes
+  if ($found) { $script:suspect = $null; return $found }
+
+  if ($script:suspect) {
+    if (-not $script:suspect.Task.IsCompleted) { return $null }
+    $s = $script:suspect
+    $script:suspect = $null
+    $script:suspectRetry[$s.Id] = (Get-Date).AddSeconds(30)
+    if (-not $s.Task.IsFaulted -and $s.Task.Result -ge $SUSPECT_LOAD -and [LlmManager.ProcessWatch]::PathOf($s.Id) -eq $s.Path) {
+      return [pscustomobject]@{ Id = $s.Id; Path = $s.Path; Name = [IO.Path]::GetFileNameWithoutExtension($s.Path) }
+    }
+    return $null
+  }
+  $id = [LlmManager.Fullscreen]::ProcessId()
+  if ($id -and $id -ne $PID -and -not ($script:suspectRetry[$id] -gt (Get-Date))) {
+    $path = [LlmManager.ProcessWatch]::PathOf($id)
+    if (Test-FullscreenSuspect $path $script:notGameExes) {
+      $script:suspect = [pscustomobject]@{ Id = $id; Path = $path; Task = [LlmManager.Fullscreen]::Measure3D($id, $SUSPECT_SECONDS) }
+    }
+  }
   return $null
 }
 
-function Get-ApiKey {
-  if ($cfg.apiKeyFile -and (Test-Path $cfg.apiKeyFile)) { return (Get-Content $cfg.apiKeyFile -TotalCount 1).Trim() }
-  return $null
+# --- llama-swap ------------------------------------------------------------------------------------------------------
+
+function Set-Fault([string]$Text) { if ($script:fault -ne $Text) { $script:fault = $Text; Write-Event $Text } }
+
+function Stop-Swap {
+  if ($script:client) { $script:client.Stop() }
+  if ($script:swap) { $script:swap.Kill(); Write-Event 'llama-swap stopped' }
+  $script:client = $null; $script:swap = $null; $script:applied = ''; $script:request = $null
+  $script:models = @(); $script:inflight.Clear(); $script:speedTask = $null
 }
 
-function Get-StartupFailureMessage {
-  if (Test-Path $actionLog) {
-    $lines = @(Get-Content $actionLog -Tail 30 -ErrorAction SilentlyContinue)
-    foreach ($line in $lines) {
-      if ($line -match '(?i)missing file') { return 'Could not start: a required model file is missing. Check the model paths in the server configuration.' }
-      if ($line -match '(?i)address.*already in use|only one usage of each socket') { return "Could not start: port $port is already in use." }
-      if ($line -match '(?i)out of memory|cuda.*allocat') { return 'Could not start: GPU memory could not be allocated. Check available VRAM.' }
-      if ($line -match '(?i)Error:|failed|exited with code') { return 'Could not start the model. Open logs\manager-action.log for details.' }
-    }
-  }
-  return 'Could not start the model. Open logs\manager-action.log for details.'
+function Get-OldServer {
+  # A llama-server started by llmctl.ps1 holds the port and the GPU.
+  $file = Join-Path $Root 'run\server.pid'
+  if (-not (Test-Path $file)) { return $null }
+  $p = Get-Process -Id ([int](Get-Content $file -Raw).Trim()) -ErrorAction SilentlyContinue
+  if ($p -and $p.ProcessName -eq 'llama-server') { return $p }
 }
 
-function Set-ViewForState([string]$state, $process, [bool]$ready, $activeSlots) {
-  $isActionRunning = Test-ActionRunning
-  $StartButton.IsEnabled = -not $process -and -not $isActionRunning -and -not $script:waitingToStop
-  $ProfileBox.IsEnabled = -not $process -and -not $isActionRunning -and -not $script:waitingToStop
-  $StopButton.IsEnabled = [bool]$process -and -not $script:stopRequested -and -not $script:waitingToStop
-  # One action button at a time: Start while the server is down, Stop while it is up.
-  $StartButton.Visibility = if ($process) { 'Collapsed' } else { 'Visible' }
-  $StopButton.Visibility = if ($process) { 'Visible' } else { 'Collapsed' }
+function Start-Swap {
+  $cfg = Read-ServerConfig $Root
+  $exe = if ($cfg.swapBin) { $cfg.swapBin } else { Join-Path $Root 'bin\llama-swap\llama-swap.exe' }
+  foreach ($f in @($exe) + (Get-ServerFiles $cfg ([bool]$cfg.mtp.enabled))) { if (-not (Test-Path $f)) { Set-Fault "Не найден файл: $f"; return } }
+  if (Get-OldServer) { Set-Fault 'Модель запущена старым способом, через llmctl. «Повторить» остановит её.'; return }
+  $busy = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+          Where-Object { $_.Port -eq $cfg.port -and ([Net.IPAddress]::IsLoopback($_.Address) -or $_.Address.ToString() -in '0.0.0.0', '::') }
+  if ($busy) { Set-Fault "Порт $($cfg.port) занят другой программой."; return }
 
-  switch ($state) {
-    'starting' {
-      $StatusText.Text = 'Starting'
-      $StatusDot.Fill = '#F59E0B'
-      $TaskTitle.Text = 'Starting model'
-      $ActivityLog.Text = 'Checking the configuration and starting the server.'
-      $TaskDetail.Text = 'Startup can take a few minutes.'
-      $LoadProgress.Visibility = 'Visible'
-    }
-    'loading' {
-      $StatusText.Text = 'Loading model'
-      $StatusDot.Fill = '#F59E0B'
-      $TaskTitle.Text = 'Loading model'
-      $ActivityLog.Text = 'Reading model files and preparing GPU memory.'
-      $TaskDetail.Text = 'This can take a few minutes.'
-      $LoadProgress.Visibility = 'Visible'
-    }
-    'ready' {
-      $StatusText.Text = 'Model ready'
-      $StatusDot.Fill = '#22C55E'
-      $TaskTitle.Text = 'Ready for requests'
-      $ActivityLog.Text = 'The API is online and waiting for a request.'
-      $TaskDetail.Text = "Endpoint: http://127.0.0.1:$port"
-      $LoadProgress.Visibility = 'Collapsed'
-    }
-    'busy' {
-      $slot = $activeSlots[0]
-      $promptTokens = 0
-      $generatedTokens = 0
-      if ($null -ne $slot.n_prompt_tokens) { $promptTokens = [long]$slot.n_prompt_tokens }
-      $decoded = @($slot.next_token)[0].n_decoded
-      if ($null -ne $decoded) { $generatedTokens = [long]$decoded }
-      $StatusText.Text = 'Generating'
-      $StatusDot.Fill = '#38BDF8'
-      $TaskTitle.Text = 'Generating response'
-      $ActivityLog.Text = 'A request is being processed. You can wait for it to finish before stopping.'
-      $TaskDetail.Text = "Input: $promptTokens tokens · generated: $generatedTokens tokens"
-      $LoadProgress.Visibility = 'Collapsed'
-    }
-    'stopping' {
-      $StatusText.Text = 'Stopping'
-      $StatusDot.Fill = '#F59E0B'
-      $TaskTitle.Text = if ($script:waitingToStop) { 'Waiting for request to finish' } else { 'Stopping server' }
-      $ActivityLog.Text = if ($script:waitingToStop) { 'The server will stop automatically when the current request completes.' } else { 'Closing llama.cpp and releasing GPU memory.' }
-      $TaskDetail.Text = ''
-      $LoadProgress.Visibility = 'Visible'
-    }
-    default {
-      $StatusText.Text = 'Model offline'
-      $StatusDot.Fill = '#64748B'
-      $TaskTitle.Text = 'Server is offline'
-      $ActivityLog.Text = 'Start the model when you are ready to use it.'
-      $TaskDetail.Text = ''
-      $LoadProgress.Visibility = 'Collapsed'
-    }
-  }
-
-  if ($process) {
-    $runtime = (Get-Date) - $process.StartTime
-    $UptimeText.Text = '{0:00}h {1:00}m' -f [int]$runtime.TotalHours, $runtime.Minutes
-    $PidText.Text = "Process $($process.Id)"
-  } else {
-    $UptimeText.Text = '—'
-    $PidText.Text = 'Server is offline'
-  }
-  $EndpointText.Text = "http://127.0.0.1:$port · " + $(if ($ready) { 'API online' } elseif ($process) { 'starting' } else { 'unavailable' })
-  if ($script:waitingToStop) { $FooterText.Text = 'Waiting for the request to finish. The server will stop automatically.' }
-  elseif ($state -eq 'stopping') { $FooterText.Text = 'Stopping model…' }
-  elseif ($state -in @('starting','loading')) { $FooterText.Text = 'Model startup can take a few minutes.' }
-  else { $FooterText.Text = 'Updates every 2 seconds' }
-  $ContextText.Text = [string]$activeSlots.Count
-  if ($activeSlots.Count -eq 1) { $RequestsText.Text = '1 request in progress' }
-  elseif ($activeSlots.Count -gt 1) { $RequestsText.Text = "$($activeSlots.Count) requests in progress" }
-  else { $RequestsText.Text = 'No active requests' }
+  $mcp = if ($cfg.mcp.enabled) { Write-McpConfig $cfg $Root } else { '' }
+  $config = Join-Path $Root 'run\llama-swap.yaml'
+  [IO.File]::WriteAllText($config, (New-SwapConfig $cfg $Root $mcp | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding $false))
+  $key = (Get-Content $cfg.apiKeyFile -TotalCount 1).Trim()
+  # Loopback only: "tailscale serve" (set up by install-shortcuts.ps1) passes the laptop's requests to it.
+  $script:swap = New-Object LlmManager.OwnedProcess($exe, "-config `"$config`" -listen 127.0.0.1:$($cfg.port)", $Root, $swapLog, 'LLM_API_KEY', $key)
+  $script:client = New-Object LlmManager.SwapClient("http://127.0.0.1:$($cfg.port)", $key)
+  $script:swapStarted = Get-Date
+  $script:applied = ''
+  Write-Event 'llama-swap started'
 }
 
-function Add-StateEvents([string]$state, $activeSlots) {
-  if ($state -ne $script:lastServerState) {
-    switch ($state) {
-      'starting' { Add-ManagerEvent "Starting $($ModelName.Text)." }
-      'loading' { Add-ManagerEvent 'Server started. Loading model files and allocating GPU memory.' }
-      'ready' {
-        if ($script:lastServerState -eq 'busy') { Add-ManagerEvent 'Request finished. The model is ready for another request.' }
-        else { Add-ManagerEvent 'Model is ready. The API is accepting requests.' }
-      }
-      'stopping' { if (-not $script:stopRequested) { Add-ManagerEvent 'Waiting for the current request before stopping.' } }
-      'offline' {
-        if ($script:lastServerState -in @('starting','loading') -and -not $script:serverWasReady) {
-          if (-not $script:actionProcess -or $script:lastReportedActionId -ne $script:actionProcess.Id) {
-            Add-ManagerEvent (Get-StartupFailureMessage)
-          }
-        } elseif ($script:lastServerState -and $script:lastServerState -ne 'offline') {
-          Add-ManagerEvent 'Server stopped and released its GPU memory.'
-        } elseif (-not $script:lastServerState) {
-          Add-ManagerEvent 'Server is offline. Start the model when you need it.'
-        }
-      }
-    }
-    $script:lastServerState = $state
-  }
-  if ($state -eq 'busy') {
-    $keys = @($activeSlots | ForEach-Object { [string]$_.id })
-    $requestKey = $keys -join ','
-    if ($requestKey -ne $script:lastRequestKey) {
-      $slot = $activeSlots[0]
-      $promptTokens = 0
-      if ($null -ne $slot.n_prompt_tokens) { $promptTokens = [long]$slot.n_prompt_tokens }
-      Add-ManagerEvent "Request started · $promptTokens input tokens."
-      $script:lastRequestKey = $requestKey
-    }
-  } elseif ($script:lastRequestKey) {
-    $script:lastRequestKey = $null
-  }
-}
-
-# Generation speed from the decoded-token counter of the active slot (the /metrics totals only move when a request ends).
-function Update-Speed($active, [bool]$ready) {
-  if (-not $ready) {
-    $script:speedTask = $null; $script:lastSpeed = $null
-    $SpeedText.Text = [string][char]0x2014; $SpeedNote.Text = 'model not ready'
+function Sync-Swap {
+  $allowed = Test-ModelsAllowed $script:mode
+  if (-not $script:swap) {
+    # Never started while a game runs: a fresh llama-swap would accept requests before the pause reaches it.
+    if ($allowed -and -not $script:fault) { Start-Swap }
     return
   }
-  if (-not $active.Count) {
+  if (-not $script:swap.Running) { Stop-Swap; Set-Fault 'llama-swap остановился. Причина в журнале.'; return }
+
+  $wanted = if ($allowed) { 'resume' } else { 'pause' }
+  $r = $script:request
+  if ($r -and $r.Task.IsCompleted) {
+    $script:request = $null
+    if (-not $r.Task.IsFaulted) { $script:applied = $r.Action; Write-Event "models: $($r.Action)" }
+    elseif ($r.Action -eq 'pause') { Write-Event 'pause was not confirmed, stopping llama-swap'; Stop-Swap; return }
+  }
+  if ($script:applied -eq $wanted -and -not $script:request) { return }
+  if ($script:request -and $script:request.Action -eq $wanted) { return }
+  if ($script:client.Connected) {
+    $script:request = [pscustomobject]@{ Action = $wanted; Task = $script:client.Send('POST', "/api/models/$wanted", $PAUSE_TIMEOUT_MS) }
+  } elseif ($wanted -eq 'pause') { Stop-Swap }
+  elseif (((Get-Date) - $script:swapStarted).TotalSeconds -gt 20) { Stop-Swap; Set-Fault 'llama-swap не отвечает. Причина в журнале.' }
+}
+
+function Read-SwapEvents {
+  if (-not $script:client) { return }
+  $line = $null
+  while ($script:client.Events.TryDequeue([ref]$line)) {
+    $m = $line | ConvertFrom-Json
+    if ($m.type -notin 'modelStatus', 'inflight', 'activity') { continue }
+    $d = $m.data | ConvertFrom-Json
+    switch ($m.type) {
+      'modelStatus' { $script:models = @($d) }
+      'inflight' {
+        if ($d.operation -eq 'snapshot') { $script:inflight.Clear(); foreach ($q in @($d.requests)) { if ($q) { $script:inflight[$q.id] = Get-Date } } }
+        elseif ($d.operation -eq 'upsert') { if (-not $script:inflight.Contains($d.request.id)) { $script:inflight[$d.request.id] = Get-Date } }
+        elseif ($d.operation -eq 'remove') { $script:inflight.Remove($d.id) }
+      }
+      'activity' { $script:speedTask = $script:client.Send('GET', "/api/metrics/activity?min_id=$($d.id)&max_id=$($d.id)", 2000) }
+    }
+  }
+  if ($script:speedTask -and $script:speedTask.IsCompleted) {
+    if (-not $script:speedTask.IsFaulted) {
+      $entry = @(($script:speedTask.Result | ConvertFrom-Json).data)[0]
+      if ($entry.tokens.tokens_per_second -gt 0) { $script:speed = $entry.tokens.tokens_per_second }
+    }
     $script:speedTask = $null
-    if ($null -ne $script:lastSpeed) { $SpeedText.Text = '{0:N1} tok/s' -f $script:lastSpeed; $SpeedNote.Text = 'last response' }
-    else { $SpeedText.Text = 'Idle'; $SpeedNote.Text = 'waiting for a request' }
-    return
   }
-  $slot = $active[0]
-  $decoded = [long]0
-  $tokens = @($slot.next_token)[0]
-  if ($tokens -and $null -ne $tokens.n_decoded) { $decoded = [long]$tokens.n_decoded }
-  $now = Get-Date
-  if ($script:speedTask -ne $slot.id_task) {
-    $script:speedTask = $slot.id_task; $script:speedDecoded = $decoded; $script:speedAt = $now
-    $SpeedText.Text = [string][char]0x2014; $SpeedNote.Text = 'reading the prompt'
-    return
-  }
-  $elapsed = ($now - $script:speedAt).TotalSeconds
-  if ($elapsed -gt 0 -and $decoded -gt $script:speedDecoded) {
-    $script:lastSpeed = ($decoded - $script:speedDecoded) / $elapsed
-    $SpeedText.Text = '{0:N1} tok/s' -f $script:lastSpeed; $SpeedNote.Text = 'tokens per second'
-  } elseif ($decoded -eq 0) { $SpeedText.Text = [string][char]0x2014; $SpeedNote.Text = 'reading the prompt' }
-  $script:speedDecoded = $decoded; $script:speedAt = $now
 }
 
-function Refresh-Dashboard {
-  $process = Get-ServerProcess
-  $ready = $false
-  $slots = @()
-  $active = @()
-  if ($process) {
-    try { $ready = (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2).StatusCode -eq 200 } catch {}
-    if ($ready) {
-      $headers = @{}
-      $key = Get-ApiKey
-      if ($key) { $headers.Authorization = "Bearer $key" }
-      try { $slots = @(Invoke-RestMethod -Uri "http://127.0.0.1:$port/slots" -Headers $headers -TimeoutSec 2) } catch { $slots = @() }
-    }
-  }
-  $active = @($slots | Where-Object { $_.is_processing -eq $true })
-  $actionRunning = Test-ActionRunning
-  if ($script:stopRequested -and -not $process -and -not $actionRunning) {
-    $script:stopRequested = $false
-    $script:waitingToStop = $false
-  }
-  if ($script:waitingToStop -and -not $process) { $script:waitingToStop = $false }
-  if ($script:stopRequested) { $state = 'stopping' }
-  elseif (-not $process -and $actionRunning) { $state = 'starting' }
-  elseif (-not $process) { $state = 'offline' }
-  elseif (-not $ready) { $state = 'loading' }
-  elseif ($active.Count -gt 0) { $state = 'busy' }
-  else { $state = 'ready' }
+# --- actions ---------------------------------------------------------------------------------------------------------
 
-  if ($ready) { $script:serverWasReady = $true }
-  if ($script:actionProcess -and $script:actionProcess.HasExited -and $script:actionProcess.ExitCode -ne 0 -and
-      $script:lastReportedActionId -ne $script:actionProcess.Id -and -not $script:serverWasReady -and -not $script:stopRequested) {
-    Add-ManagerEvent (Get-StartupFailureMessage)
-    $script:lastReportedActionId = $script:actionProcess.Id
-  }
-  Add-StateEvents $state $active
-  Set-ViewForState $state $process $ready $active
-  Write-StateTrace ("state=$state server=$(if ($process) { $process.Id } else { 'none' }) ready=$ready active=$($active.Count) stopReq=$($script:stopRequested) waiting=$($script:waitingToStop) action=$actionRunning start=$($StartButton.IsEnabled)")
-
-  $gpu = $null
-  try { $gpu = (& nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ',' } catch {}
-  if ($gpu -and $gpu.Count -ge 4) {
-    $used = [double]$gpu[1].Trim()
-    $total = [double]$gpu[2].Trim()
-    $VramText.Text = '{0:N1} / {1:N1} GB' -f ($used / 1024), ($total / 1024)
-    $GpuText.Text = "$($gpu[0].Trim()) · $($gpu[3].Trim())% utilization"
-    $GpuText.ToolTip = $GpuText.Text
-    if ($total -gt 0) { $VramProgress.Value = [Math]::Min(100, 100 * $used / $total) }
+function Invoke-MainButton {
+  if ($script:fault) {
+    $old = Get-OldServer
+    if ($old) { Stop-Process -Id $old.Id -Force; [void]$old.WaitForExit(5000) }
+    $script:fault = ''
   } else {
-    $VramText.Text = 'Unavailable'
-    $GpuText.Text = 'nvidia-smi not found'
-    $VramProgress.Value = 0
+    $script:mode.Manual = -not $script:mode.Manual
+    Write-Event "manual pause: $($script:mode.Manual)"
+    Save-User
   }
-
-  Update-Speed $active $ready
-
-  if ($script:waitingToStop -and $ready -and -not $active.Count) {
-    $script:waitingToStop = $false
-    Start-StopAction
-  }
+  Invoke-Tick
 }
 
-function Start-StopAction {
-  $script:stopRequested = $true
-  Start-LlmctlAction @('down') 60
-  Add-ManagerEvent 'Stopping the server and releasing GPU memory.'
-  $FooterText.Text = 'Stopping model…'
+function Add-GameMark([string]$Path) {
+  $script:notGameExes = @($script:notGameExes | Where-Object { $_ -ne $Path })
+  $script:gameExes = @($script:gameExes) + $Path
+  Write-Event "marked as a game: $Path"; Save-User; Invoke-Tick
 }
 
-$ProfileBox.Add_SelectionChanged({
-  if ($ProfileBox.SelectedItem -and $cfg.profiles) {
-    $selected = $cfg.profiles.($ProfileBox.SelectedItem.ToString())
-    if ($selected.alias) { $ModelName.Text = [string]$selected.alias }
-    elseif ($selected.model) { $ModelName.Text = [IO.Path]::GetFileName([string]$selected.model) }
+function Add-NotGameMark {
+  $path = $script:mode.Game.Path
+  $script:gameExes = @($script:gameExes | Where-Object { $_ -ne $path })
+  $script:notGameExes = @($script:notGameExes) + $path
+  $script:mode.Name = 'free'; $script:mode.Game = $null
+  Write-Event "marked as not a game: $path"; Save-User; Invoke-Tick
+}
+
+# --- view ------------------------------------------------------------------------------------------------------------
+
+function Get-View {
+  $m = $script:mode
+  if ($m.Name -eq 'game') { return @{ State = 'game'; Color = '#A78BFA'; Title = "Игра: $($m.Game.Name)"; Text = "Модели выгружены.`nВернутся сами после выхода из игры."; Button = ''; Note = 'Делать ничего не нужно' } }
+  if ($m.Manual) { return @{ State = 'manual'; Color = '#F59E0B'; Title = 'Пауза'; Text = "Видеокарта свободна.`nМодели не запустятся, пока вы их не вернёте."; Button = 'Вернуть модели'; Note = '' } }
+  if ($m.Name -eq 'cooldown') { return @{ State = 'cooldown'; Color = '#A78BFA'; Title = 'Игра закрыта'; Text = "Модели вернутся через $([Math]::Max(1, [int]($m.Until - (Get-Date)).TotalSeconds)) с,`nесли игра не запустится снова."; Button = ''; Note = '' } }
+  if ($script:fault) { return @{ State = 'fault'; Color = '#EF4444'; Title = 'Ошибка'; Text = $script:fault; Button = 'Повторить'; Note = '' } }
+  $free = 'Освободить видеокарту'
+  $active = @($script:models | Where-Object { $_.state -notin 'stopped', 'shutdown' })[0]
+  if (-not $active) { return @{ State = 'free'; Color = '#64748B'; Title = 'Свободно'; Text = "Модель загрузится по запросу.`n$($script:memoryText)"; Button = $free; Note = '' } }
+  $name = if ($active.aliases) { @($active.aliases)[0] } else { $active.id }
+  if ($active.state -eq 'starting') { return @{ State = 'loading'; Color = '#F59E0B'; Title = 'Загружается'; Text = "$name`n$($script:memoryText)"; Button = $free; Note = '' } }
+  $speedText = if ($script:speed -gt 0) { ', {0:N0} токенов/с' -f $script:speed } else { '' }
+  $title = if ($script:inflight.Count) { 'Работает' } else { 'Готова' }
+  return @{ State = 'ready'; Color = '#22C55E'; Title = $title; Text = "$name$speedText`n$($script:memoryText)"; Button = $free; Note = '' }
+}
+
+function Update-Memory {
+  if ($script:window -and (Test-ModelsAllowed $script:mode)) {
+    if ($script:tick % 3 -and $script:memoryText) { return }
+    try {
+      if (-not $script:memory) { $script:memory = New-Object LlmManager.VideoMemory }
+      $v = $script:memory.Read()
+      $script:memoryText = 'Видеопамять: {0:N0} из {1:N0} ГБ' -f $v[0], $v[1]
+    } catch { $script:memoryText = '' }
+  } elseif ($script:memory) { $script:memory.Dispose(); $script:memory = $null; $script:memoryText = '' }
+}
+
+function Update-View {
+  $v = Get-View
+  if ($script:trayState -ne $v.State) {
+    $script:trayState = $v.State
+    $trayIcon.Icon = $icons[$v.Color]
+    $trayIcon.Text = "LLM Manager: $($v.Title)".Substring(0, [Math]::Min(63, "LLM Manager: $($v.Title)".Length))
   }
-})
-$StartButton.Add_Click({
-  if (Test-ActionRunning) { return }
-  $script:waitingToStop = $false
-  $script:stopRequested = $false
-  $script:serverWasReady = $false
-  $script:lastReportedActionId = $null
-  $upArgs = @('up')
-  if ($ProfileBox.SelectedItem -and $cfg.profiles) { $upArgs += @('-Profile', $ProfileBox.SelectedItem.ToString()) }
-  Start-LlmctlAction $upArgs 420
-  $FooterText.Text = 'Starting model…'
-  Refresh-Dashboard
-})
-$StopButton.Add_Click({
-  $process = Get-ServerProcess
-  if (-not $process) { return }
-  $ready = $false
-  try { $ready = (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2).StatusCode -eq 200 } catch {}
-  if (-not $ready) {
-    $choice = [System.Windows.MessageBox]::Show('The model is still loading. Stop now and cancel loading?','Stop model','YesNo','Warning')
-    if ($choice -eq 'Yes') { Start-StopAction }
-    return
+  if (-not $script:window) { return }
+  $ui = $script:ui
+  $ui.StatusDot.Fill = $v.Color
+  $ui.StatusTitle.Text = $v.Title
+  $ui.StatusText.Text = $v.Text
+  $ui.ActionButton.Visibility = if ($v.Button) { 'Visible' } else { 'Collapsed' }
+  $ui.ActionButton.Content = $v.Button
+  $ui.ActionButton.Background = if ($v.State -eq 'manual') { '#159447' } else { '#2563A8' }
+  $ui.NoteText.Text = $v.Note
+  $rows = @()
+  if ($v.State -eq 'ready') {
+    foreach ($since in $script:inflight.Values) { $rows += [pscustomobject]@{ Name = 'Запрос'; Status = 'идёт {0:N0} с' -f ((Get-Date) - $since).TotalSeconds } }
   }
-  $slots = @()
+  $ui.TaskHeader.Visibility = if ($rows.Count) { 'Visible' } else { 'Collapsed' }
+  $ui.TaskList.ItemsSource = $rows
+}
+
+# The window exists only while it is open: closing it frees everything but the watcher.
+function Show-Window {
+  if (-not $script:window) {
+    [xml]$xaml = Get-Content (Join-Path $Root 'llm-manager.xaml') -Raw -Encoding UTF8
+    $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+    foreach ($n in 'StatusDot', 'StatusTitle', 'StatusText', 'TaskHeader', 'TaskList', 'NoteText', 'ActionButton') { $script:ui[$n] = $w.FindName($n) }
+    $ico = Join-Path $Root 'icons\llm-manager.ico'
+    if (Test-Path $ico) { try { $w.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico) } catch {} }
+    $script:ui.ActionButton.Add_Click({ Invoke-MainButton })
+    $w.Add_Closed({ $script:window = $null; $script:ui = @{} })
+    $script:window = $w
+    Update-Memory
+    Update-View
+    $w.Show()
+  }
+  if ($script:window.WindowState -eq 'Minimized') { $script:window.WindowState = 'Normal' }
+  [void]$script:window.Activate()
+}
+
+function New-DotIcon([string]$Color) {
+  $bmp = New-Object System.Drawing.Bitmap 32, 32
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = 'AntiAlias'
+  $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml($Color))), 4, 4, 24, 24)
+  $g.Dispose()
+  return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+}
+
+function Invoke-Tick {
+  $script:tick++
+  if ($showSignal.WaitOne(0)) { Show-Window }
   try {
-    $headers = @{}
-    $key = Get-ApiKey
-    if ($key) { $headers.Authorization = "Bearer $key" }
-    $slots = @(Invoke-RestMethod -Uri "http://127.0.0.1:$port/slots" -Headers $headers -TimeoutSec 3)
-  } catch {
-    [void][System.Windows.MessageBox]::Show("Could not check active requests. The server was left running. $($_.Exception.Message)",'Could not check server status','OK','Warning')
-    return
-  }
-  $active = @($slots | Where-Object { $_.is_processing -eq $true })
-  if ($active.Count) {
-    $choice = [System.Windows.MessageBox]::Show("A request is in progress ($($active.Count) active). Yes — wait for it to finish, then stop. No — interrupt it and stop now. Cancel — leave the model running.",'Safe shutdown','YesNoCancel','Warning')
-    if ($choice -eq 'Cancel') { return }
-    if ($choice -eq 'Yes') {
-      $script:waitingToStop = $true
-      $StopButton.IsEnabled = $false
-      $FooterText.Text = 'Waiting for the request to finish. The server will stop automatically.'
-      Add-ManagerEvent 'Shutdown queued. Waiting for the active request to finish.'
-      return
+    $before = $script:mode.Name
+    if ($script:tick % 300 -eq 0 -and $before -eq 'free') { Read-GameFolders }   # newly installed games
+    Update-Mode $script:mode (Find-RunningGame) (Get-Date) $cooldown
+    if ($script:mode.Name -ne $before) {
+      Write-Event ("mode: $before -> $($script:mode.Name)" + $(if ($script:mode.Game) { " ($($script:mode.Game.Path))" }))
+      $timer.Interval = [TimeSpan]::FromSeconds($(if ($script:mode.Name -eq 'game') { 2 } else { 1 }))
     }
-  } else {
-    $choice = [System.Windows.MessageBox]::Show('There are no active requests. Stop the server and free GPU memory?','Stop model','YesNo','Question')
-    if ($choice -ne 'Yes') { return }
+    Sync-Swap
+  } catch {
+    # A watcher that cannot tell whether a game runs must not leave models running.
+    Stop-Swap
+    Set-Fault "Сторож остановил модели из-за ошибки: $($_.Exception.Message)"
   }
-  Start-StopAction
+  try { Read-SwapEvents; Update-Memory; Update-View } catch { Write-Event "view: $($_.Exception.Message)" }
+}
+
+# --- tray ------------------------------------------------------------------------------------------------------------
+
+$icons = @{}
+foreach ($c in '#64748B', '#22C55E', '#F59E0B', '#A78BFA', '#EF4444') { $icons[$c] = New-DotIcon $c }
+$trayIcon = New-Object System.Windows.Forms.NotifyIcon
+$trayIcon.Icon = $icons['#64748B']
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$openItem = $menu.Items.Add('Открыть')
+$openItem.Add_Click({ Show-Window })
+$isGameItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Это игра'
+[void]$menu.Items.Add($isGameItem)
+$notGameItem = $menu.Items.Add('Это не игра')
+$notGameItem.Add_Click({ Add-NotGameMark })
+$logItem = $menu.Items.Add('Журнал')
+$logItem.Add_Click({ Start-Process (Join-Path $Root 'logs') })
+$exitItem = $menu.Items.Add('Выход (модели остановятся)')
+$exitItem.Add_Click({ [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() })
+$menu.Add_Opening({
+  $inGame = $script:mode.Name -eq 'game'
+  $notGameItem.Visible = $inGame
+  $isGameItem.Visible = -not $inGame
+  $isGameItem.DropDownItems.Clear()
+  if ($inGame) { return }
+  $seen = @()
+  foreach ($p in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID } | Sort-Object ProcessName)) {
+    $path = [LlmManager.ProcessWatch]::PathOf($p.Id)
+    if (-not $path -or $seen -contains $path) { continue }
+    $seen += $path
+    $item = $isGameItem.DropDownItems.Add($p.ProcessName)
+    $item.Tag = $path
+    $item.Add_Click({ param($clicked) Add-GameMark $clicked.Tag })
+  }
 })
+$trayIcon.ContextMenuStrip = $menu
+$trayIcon.Add_MouseClick({ param($s, $e) if ($e.Button -eq 'Left') { Show-Window } })
+$trayIcon.Visible = $true
+
 $timer = New-Object System.Windows.Threading.DispatcherTimer
-$timer.Interval = [TimeSpan]::FromSeconds(2)
-$timer.Add_Tick({
-  try { Refresh-Dashboard; $script:refreshErrorShown = $false }
-  catch {
-    $FooterText.Text = 'Status unavailable. See Recent events.'
-    if (-not $script:refreshErrorShown) { Add-ManagerEvent 'Could not refresh model status. Close and reopen LLM Manager.'; $script:refreshErrorShown = $true }
-  }
-})
-$window.Add_Loaded({
-  Refresh-Dashboard
+$timer.Interval = [TimeSpan]::FromSeconds(1)
+$timer.Add_Tick({ Invoke-Tick })
+try {
+  Read-GameFolders
+  Write-Event "started, $($script:folders.Count) game folders"
+  Invoke-Tick
   $timer.Start()
-})
-$window.Add_Closed({ $timer.Stop() })
-[void]$window.ShowDialog()
+  if (-not $Tray) { Show-Window }
+  [Windows.Threading.Dispatcher]::Run()
+} finally {
+  $timer.Stop()
+  Stop-Swap
+  if ($script:memory) { $script:memory.Dispose() }
+  $trayIcon.Dispose()
+  Write-Event 'closed'
+}
