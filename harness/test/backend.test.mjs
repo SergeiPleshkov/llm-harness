@@ -22,7 +22,7 @@ const servers = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } fs.rmSync(home, { recursive: true, force: true }); });
 
 // Minimal llama-server imitation: /health and an authenticated /v1/models.
-function llamaLike({ healthStatus = 200, delayMs = 0, models = ['qwen4-35b-a3b'] } = {}) {
+function llamaLike({ healthStatus = 200, delayMs = 0, models = ['qwen4-35b-a3b'], paused } = {}) {
   return new Promise((resolve) => {
     const s = http.createServer((req, res) => setTimeout(() => {
       if (req.url === '/health') { res.writeHead(healthStatus, { 'content-type': 'application/json' }); return res.end('{}'); }
@@ -30,6 +30,12 @@ function llamaLike({ healthStatus = 200, delayMs = 0, models = ['qwen4-35b-a3b']
         if (req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); return res.end(); }
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+      }
+      if (req.url === '/api/events' && paused !== undefined) { // llama-swap: the stream stays open after the first events
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (type, data) => res.write(`event:message\ndata:${JSON.stringify({ type, data: JSON.stringify(data) })}\n\n`);
+        send('modelStatus', []);
+        return send('pauseChanged', { paused, models: {} });
       }
       res.writeHead(404); res.end();
     }, delayMs));
@@ -79,6 +85,11 @@ test('model still loading (503) -> loading', async () => {
 test('different model served -> nomodel', async () => {
   const r = await probeEndpoint(ep(await llamaLike({ models: ['other'] })));
   assert.equal(r.reason, 'nomodel');
+});
+
+test('llama-swap with inference paused -> paused; resumed -> ok', async () => {
+  assert.equal((await probeEndpoint(ep(await llamaLike({ paused: true })))).reason, 'paused');
+  assert.equal((await probeEndpoint(ep(await llamaLike({ paused: false })))).reason, 'ok');
 });
 
 test('missing key file -> nokey', async () => {
