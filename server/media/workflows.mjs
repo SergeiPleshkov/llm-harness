@@ -7,7 +7,7 @@ export const FILES = {
     'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'],
   vae: ['ae.safetensors', 'flux2-vae.safetensors', 'wan_2.1_vae.safetensors', 'trellis_2_shape_vae_bf16.safetensors', 'trellis_2_texture_vae_bf16.safetensors',
     'ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors'],
-  diffusion_models: ['z_image_turbo_bf16.safetensors', 'flux-2-klein-4b-fp8.safetensors', 'pixal3d_int8_convrot.safetensors',
+  diffusion_models: ['z_image_turbo_bf16.safetensors', 'flux-2-klein-4b-fp8.safetensors', 'pixal3d_int8_convrot.safetensors', 'pixal3d_multiview_int8_convrot.safetensors',
     'wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors', 'wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors',
     'wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors', 'wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors',
     'flux3-image-klein-int8-convrot.safetensors', 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors'],
@@ -183,16 +183,87 @@ function flux3({ prompt, seed, width = 1024, height = 1024 }, images) {
   return { nodes, save, model: 'FLUX 3 Klein' };
 }
 
-function model3d({ seed }, images) {
+// Pixal3D takes a picture for a level view straight from the front, so a photo from slightly above gives a leaning model.
+// Four level views, drawn by the edit model, stand the model upright and show it what the back looks like.
+const SIDES = ['front', 'left', 'back', 'right'];
+
+// The four pictures on black, all in the same scale. Each view is first cut to the same height of the object; the frame
+// that holds all four then cuts every one of them, since the edit model draws each view as large as it likes.
+function sameScale(add, pictures) {
+  const batch = add('BatchImagesNode', Object.fromEntries(pictures.map((p, i) => [`images.image${i}`, p])));
+  const mask = add('RemoveBackground', { bg_removal_model: add('LoadBackgroundRemovalModel', { bg_removal_name: 'birefnet.safetensors' })(), image: batch(), resolution: 1024 });
+  const cut = (images, masks, width, height) => add('ImageCropToMask', { images, masks, width, height, pad_factor: 1.1, grow_mask: 0, background: '#000000' });
+  const wide = cut(batch(), mask(), 4096, 1024);
+  const shapes = cut(add('EmptyImage', { width: 1024, height: 1024, batch_size: 4, color: 0xffffff })(), mask(), 4096, 1024);
+  const shape = (i) => add('ImageToMask', { image: add('ImageFromBatch', { image: shapes(), batch_index: i, length: 1 })(), channel: 'red' })();
+  let frame = shape(0);
+  for (const i of [1, 2, 3]) frame = add('MaskComposite', { destination: frame, source: shape(i), x: 0, y: 0, operation: 'or' })();
+  return add('ImageScale', { image: cut(wide(), frame, 4096, 4096)(), upscale_method: 'area', width: 1024, height: 1024, crop: 'disabled' });
+}
+
+function drawViews(add, { seed, prompt, front }, image) {
+  const what = prompt?.trim() || 'object', ahead = front?.trim() || 'front';
+  const source = add('LoadImage', { image });
+  const mask = add('RemoveBackground', { bg_removal_model: add('LoadBackgroundRemovalModel', { bg_removal_name: 'birefnet.safetensors' })(), image: source(), resolution: 1024 });
+  const square = add('ImageCropToMask', { images: source(), masks: mask(), width: 1024, height: 1024, pad_factor: 1.2, grow_mask: 0, background: '#d3d3d3' });
+  const clip = add('CLIPLoader', { clip_name: 'qwen_3_4b.safetensors', type: 'flux2', device: 'default' });
+  const vae = add('VAELoader', { vae_name: 'flux2-vae.safetensors' });
+  const unet = add('UNETLoader', { unet_name: 'flux-2-klein-4b-fp8.safetensors', weight_dtype: 'default' });
+  const reference = add('VAEEncode', { pixels: square(), vae: vae() });
+  const draw = (view, detail) => {
+    const text = add('CLIPTextEncode', { clip: clip(), text: `Same ${what}, same design, materials and colours. Orthographic ${view} view at eye level, camera horizontal, no perspective, whole object centred and filling the frame, plain light grey background. ${detail}` });
+    const samples = add('SamplerCustomAdvanced', {
+      noise: add('RandomNoise', { noise_seed: seed })(),
+      guider: add('CFGGuider', { model: unet(), cfg: 1, positive: add('ReferenceLatent', { conditioning: text(), latent: reference() })(),
+        negative: add('ReferenceLatent', { conditioning: add('ConditioningZeroOut', { conditioning: text() })(), latent: reference() })() })(),
+      sampler: add('KSamplerSelect', { sampler_name: 'euler' })(),
+      sigmas: add('Flux2Scheduler', { steps: 4, width: 1024, height: 1024 })(),
+      latent_image: add('EmptyFlux2LatentImage', { width: 1024, height: 1024, batch_size: 1 })(),
+    });
+    return add('VAEDecode', { samples: samples(), vae: vae() })();
+  };
+  // the edit model sometimes draws a profile the wrong way round: ask a model that sees the picture, and mirror it
+  const eyes = add('CLIPLoader', { clip_name: 'qwen3vl_4b_int8_convrot.safetensors', type: 'flux3', device: 'default' });
+  const profile = (side) => {
+    const other = side === 'left' ? 'right' : 'left';
+    const picture = draw(side, `Exact side profile, the ${ahead} points to the ${side} edge of the picture.`);
+    const answer = add('TextGenerateV2', { clip: eyes(), 'images.image1': picture, max_length: 8, sampling_mode: 'off', thinking: false, use_default_template: true, mtp: 'off',
+      prompt: `This is a side view of: ${what}. Towards which edge of the picture does its ${ahead} point? Answer with one word, left or right.` });
+    return add('ComfySwitchNode', { switch: add('StringContains', { string: answer(), substring: other, case_sensitive: false })(),
+      on_false: picture, on_true: add('ImageFlip', { image: picture, flip_method: 'y-axis: horizontally' })() })();
+  };
+  return [draw('front', `The ${ahead} faces the camera.`), profile('left'), draw('back', `Seen from behind, the ${ahead} is hidden.`), profile('right')];
+}
+
+// Four files: front, left, back, right. To look at before a 3D model is made from them.
+function views(params, images) {
   const { nodes, add } = graph();
-  const picture = add('LoadImage', { image: images[0] });
-  const mask = add('RemoveBackground', { bg_removal_model: add('LoadBackgroundRemovalModel', { bg_removal_name: 'birefnet.safetensors' })(), image: picture(), resolution: 1024 });
-  const object = add('ImageCropToMask', { images: picture(), masks: mask(), width: 1024, height: 1024, pad_factor: 1.1, grow_mask: 0, background: '#000000' });
-  const geometry = add('MoGeInference', { moge_model: add('LoadMoGeModel', { model_name: 'moge_2_vitl_normal_fp16.safetensors' })(), image: object(),
-    resolution_level: 9, fov_x_degrees: 0, batch_size: 4, force_projection: true, apply_mask: true, refine_steps: 3 });
-  const fov = add('MoGeGeometryToFOV', { moge_geometry: geometry(), axis: 'horizontal', unit: 'degrees' });
-  const look = add('Pixal3DConditioning', { clip_vision_model: add('CLIPVisionLoader', { clip_name: 'dino_v3_L_naf_fp32.safetensors' })(), image: object(), camera_angle_x: fov() });
-  const unet = add('UNETLoader', { unet_name: 'pixal3d_int8_convrot.safetensors', weight_dtype: 'default' });
+  const save = add('SaveImage', { images: sameScale(add, drawViews(add, params, images[0]))(), filename_prefix: 'view' });
+  return { nodes, save, model: 'FLUX.2 Klein 4B' };
+}
+
+function model3d(params, images) {
+  const { seed, single } = params;
+  const { nodes, add } = graph();
+  const eye = add('CLIPVisionLoader', { clip_name: 'dino_v3_L_naf_fp32.safetensors' });
+  let look;
+  if (single) {
+    const picture = add('LoadImage', { image: images[0] });
+    const mask = add('RemoveBackground', { bg_removal_model: add('LoadBackgroundRemovalModel', { bg_removal_name: 'birefnet.safetensors' })(), image: picture(), resolution: 1024 });
+    const object = add('ImageCropToMask', { images: picture(), masks: mask(), width: 1024, height: 1024, pad_factor: 1.1, grow_mask: 0, background: '#000000' });
+    const geometry = add('MoGeInference', { moge_model: add('LoadMoGeModel', { model_name: 'moge_2_vitl_normal_fp16.safetensors' })(), image: object(),
+      resolution_level: 9, fov_x_degrees: 0, batch_size: 4, force_projection: true, apply_mask: true, refine_steps: 3 });
+    const fov = add('MoGeGeometryToFOV', { moge_geometry: geometry(), axis: 'horizontal', unit: 'degrees' });
+    look = add('Pixal3DConditioning', { clip_vision_model: eye(), image: object(), camera_angle_x: fov() });
+  } else {
+    const drawn = images.length === 4
+      ? images.map((image) => add('ResizeAndPadImage', { image: add('LoadImage', { image })(), target_width: 1024, target_height: 1024, padding_color: 'black', interpolation: 'area' })())
+      : drawViews(add, params, images[0]);
+    const even = sameScale(add, drawn);
+    look = add('Pixal3DMultiViewConditioning', { clip_vision_model: eye(), fov: 20,
+      ...Object.fromEntries(SIDES.map((side, i) => [side, add('ImageFromBatch', { image: even(), batch_index: i, length: 1 })()])) });
+  }
+  const unet = add('UNETLoader', { unet_name: single ? 'pixal3d_int8_convrot.safetensors' : 'pixal3d_multiview_int8_convrot.safetensors', weight_dtype: 'default' });
   const shapeVae = add('VAELoader', { vae_name: 'trellis_2_shape_vae_bf16.safetensors' });
   const textureVae = add('VAELoader', { vae_name: 'trellis_2_texture_vae_bf16.safetensors' });
   const guided = (from, multiplier) => add('RescaleCFG', { model: add('CFGOverride', { model: unet(), cfg: 1, start_percent: from, end_percent: 1 })(), multiplier });
@@ -230,7 +301,8 @@ const KINDS = {
   image: { make: image, other: { flux3 }, images: [0, 0], prompt: true },
   edit: { make: edit, other: { flux3 }, images: [1, 2], prompt: true },
   video: { make: video, other: { ltx: videoLtx }, images: [0, 1], prompt: true },
-  '3d': { make: model3d, images: [1, 1], prompt: false },
+  views: { make: views, images: [1, 1], prompt: false },
+  '3d': { make: model3d, other: { single: (p, images) => model3d({ ...p, single: true }, images) }, images: [1, 4], prompt: false },
 };
 
 export function build(kind, params, images) {
@@ -238,6 +310,7 @@ export function build(kind, params, images) {
   if (!k) throw new Error(`unknown kind: ${kind}`);
   if (k.prompt && !(typeof params.prompt === 'string' && params.prompt.trim())) throw new Error('the prompt is empty');
   if (images.length < k.images[0] || images.length > k.images[1]) throw new Error(`${kind} takes ${k.images.join(' to ')} pictures, got ${images.length}`);
+  if (kind === '3d' && ![1, 4].includes(images.length)) throw new Error('3d takes one picture, or four: front, left, back and right');
   const make = params.model === undefined ? k.make : Object.hasOwn(k.other ?? {}, params.model) && k.other[params.model];
   if (!make) throw new Error(`unknown model for ${kind}: ${params.model}`);
   const { nodes, save, model } = make(params, images);

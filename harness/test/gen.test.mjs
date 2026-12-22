@@ -63,7 +63,10 @@ test('every kind builds a graph and brings its file back', async () => {
     [['edit', 'make it blue', picture, picture, '--model', 'flux3'], '.png', 'SaveImage', 'FLUX 3 Klein'],
     [['video', 'a cat runs', '--model', 'ltx', '--seconds', '10'], '.mp4', 'SaveVideo', 'LTX-2.5'],
     [['video', 'it moves', '--model', 'ltx', '--image', picture], '.mp4', 'SaveVideo', 'LTX-2.5'],
-    [['3d', picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
+    [['views', picture], '.png', 'SaveImage', 'FLUX.2 Klein 4B'],
+    [['3d', picture, '--object', 'car', '--front', 'bumper'], '.glb', 'Save3DAdvanced', 'Pixal3D'],
+    [['3d', picture, picture, picture, picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
+    [['3d', picture, '--model', 'single'], '.glb', 'Save3DAdvanced', 'Pixal3D'],
   ]) {
     const r = await gen([...args, '--out', out(`${args[0]}-result`), '--seed', '7']);
     assert.equal(r.saved.length, 1);
@@ -99,7 +102,7 @@ test('a game: the job is stopped, waits and starts again', async () => {
 
 test('arguments', () => {
   assert.deepEqual(parse(['image', 'p', '--size', '1280x720']).req, { kind: 'image', prompt: 'p', width: 1280, height: 720 });
-  for (const bad of [[], ['image'], ['3d'], ['edit', 'p'], ['image', 'p', 'extra.png'], ['other', 'x'], ['image', 'p', '--size', 'big'], ['image', 'p', '--nope', '1']]) assert.throws(() => parse(bad), { code: 2 });
+  for (const bad of [[], ['image'], ['3d'], ['edit', 'p'], ['image', 'p', 'extra.png'], ['other', 'x'], ['image', 'p', '--size', 'big'], ['image', 'p', '--nope', '1'], ['3d', 'a', 'b']]) assert.throws(() => parse(bad), { code: 2 });
   assert.deepEqual(fitSize(1920, 1080, 1280 * 720), [1280, 720]);
   assert.deepEqual(fitSize(1000, 1000, 2048 * 2048), [992, 992]);
   assert.throws(() => fitSize(10, 5000, 1e6));

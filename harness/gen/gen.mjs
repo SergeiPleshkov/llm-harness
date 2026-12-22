@@ -3,7 +3,9 @@
 //   node gen.mjs image "<prompt>" [--size 1024x1024]
 //   node gen.mjs edit "<what to change>" <picture> [<second picture>]
 //   node gen.mjs video "<prompt>" [--image <first frame>] [--seconds 5] [--size 1280x720]
-//   node gen.mjs 3d <picture of one object>
+//   node gen.mjs views <picture of one object>          four level views of it: front, left, back, right
+//   node gen.mjs 3d <picture of one object> | 3d <front> <left> <back> <right>
+//     both take --object "sports car" --front "front bumper" (what it is and what its front is)
 //   options: --out <file>, --seed N (the same seed repeats a result), --model <other model of that kind, see KINDS in workflows.mjs>
 // While a game runs on the desktop the job waits and starts by itself afterwards, like qexec.
 // Prints the path of the file. Exit codes: 0 done, 1 generation failed, 2 usage or input error, 3 desktop unavailable.
@@ -14,14 +16,14 @@ import { appendLog, loadConfig, readKey, resolveBackend } from '../lib/backend.m
 import { finish, isMain } from '../lib/io.mjs';
 import { QUEUED, isPaused, takeTurn, taskReporter, waitWhilePaused, whileNotPaused } from '../lib/queue.mjs';
 
-const KINDS = { image: 'Картинка', edit: 'Правка картинки', video: 'Видео', '3d': '3D-модель' };
-const USAGE = 'usage: gen.mjs image "<prompt>" | edit "<change>" <picture>... | video "<prompt>" [--image <picture>] [--seconds N] | 3d <picture>\n       [--size WxH] [--seed N] [--model M] [--out <file>]';
+const KINDS = { image: 'Картинка', edit: 'Правка картинки', video: 'Видео', views: 'Виды для 3D', '3d': '3D-модель' };
+const USAGE = 'usage: gen.mjs image "<prompt>" | edit "<change>" <picture>... | video "<prompt>" [--image <picture>] [--seconds N] | views <picture> | 3d <picture> | 3d <front> <left> <back> <right>\n       [--size WxH] [--seed N] [--model M] [--object WHAT] [--front PART] [--out <file>]';
 const fail = (message, code) => Object.assign(new Error(message), { code });
 
 export function parse(argv) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
-    const m = argv[i].match(/^--(size|seed|out|image|seconds|model)$/);
+    const m = argv[i].match(/^--(size|seed|out|image|seconds|model|object|front)$/);
     if (m) { opt[m[1]] = argv[++i]; if (opt[m[1]] === undefined) throw fail(USAGE, 2); }
     else if (argv[i].startsWith('--')) throw fail(`unknown option ${argv[i]}\n${USAGE}`, 2);
     else pos.push(argv[i]);
@@ -30,11 +32,11 @@ export function parse(argv) {
   if (!KINDS[kind] || !rest.length) throw fail(USAGE, 2);
   const req = { kind };
   let files = [];
-  if (kind === '3d') files = rest;
+  if (kind === '3d' || kind === 'views') { files = rest; if (opt.object) req.prompt = opt.object; if (opt.front) req.front = opt.front; }
   else { req.prompt = rest[0]; files = rest.slice(1); }
   if (kind === 'video' && opt.image) files = [opt.image];
-  const count = { image: [0, 0], edit: [1, 2], video: [0, 1], '3d': [1, 1] }[kind];
-  if (files.length < count[0] || files.length > count[1]) throw fail(USAGE, 2);
+  const count = { image: [0, 0], edit: [1, 2], video: [0, 1], views: [1, 1], '3d': [1, 4] }[kind];
+  if (files.length < count[0] || files.length > count[1] || (kind === '3d' && ![1, 4].includes(files.length))) throw fail(USAGE, 2);
   if (opt.size) {
     const m = opt.size.match(/^(\d{3,4})x(\d{3,4})$/);
     if (!m) throw fail('--size must look like 1024x768', 2);
@@ -101,7 +103,8 @@ export async function gen(argv) {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     let file = path.resolve(out ?? `gen-${stamp}${ext}`);
     if (path.extname(file).toLowerCase() !== ext) file += ext;
-    if (i) file = file.replace(/(\.\w+)$/, `-${i + 1}$1`);
+    if (req.kind === 'views') file = file.replace(/(\.\w+)$/, `-${['front', 'left', 'back', 'right'][i]}$1`);
+    else if (i) file = file.replace(/(\.\w+)$/, `-${i + 1}$1`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, Buffer.from(f.data, 'base64'));
     return file;
