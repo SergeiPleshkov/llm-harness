@@ -39,11 +39,20 @@ impl SwapClient {
     }
 
     pub fn send(&self, method: &'static str, path: &str, timeout: Duration) -> Job<Result<String, String>> {
+        self.request(method, path, None, timeout)
+    }
+
+    pub fn post(&self, path: &str, body: String, timeout: Duration) -> Job<Result<String, String>> {
+        self.request("POST", path, Some(body), timeout)
+    }
+
+    fn request(&self, method: &'static str, path: &str, body: Option<String>, timeout: Duration) -> Job<Result<String, String>> {
         let (url, authorization) = (format!("{}{path}", self.url), self.authorization.clone());
         Job::start(move || {
             let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).timeout_global(Some(timeout)).build().into();
-            let answer = match method {
-                "POST" => agent.post(&url).header("Authorization", &authorization).send_empty(),
+            let answer = match (method, body) {
+                (_, Some(body)) => agent.post(&url).header("Authorization", &authorization).content_type("application/json").send(body),
+                ("POST", _) => agent.post(&url).header("Authorization", &authorization).send_empty(),
                 _ => agent.get(&url).header("Authorization", &authorization).call(),
             };
             answer.and_then(|mut a| a.body_mut().read_to_string()).map_err(|e| e.to_string())

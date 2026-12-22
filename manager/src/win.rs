@@ -4,6 +4,7 @@ use crate::core::Process;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::File;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::Cryptography::*;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Performance::*;
@@ -260,6 +263,85 @@ impl Drop for VideoMemory {
             let _ = FreeLibrary(self.library);
         }
     }
+}
+
+// --- a new server or client -----------------------------------------------------------------------------------------
+
+pub fn random(bytes: &mut [u8]) {
+    unsafe { BCryptGenRandom(None, bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().expect("no random numbers");
+}
+
+/// Without this a console window flashes up.
+pub fn quiet(command: &mut Command) -> &mut Command {
+    command.creation_flags(CREATE_NO_WINDOW.0)
+}
+
+pub fn free_space(folder: &Path) -> Option<u64> {
+    let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(folder.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+fn system(name: &str) -> PathBuf {
+    Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32").join(name)
+}
+
+fn run(command: &mut Command) -> std::result::Result<String, String> {
+    crate::client::output(command)
+}
+
+/// Only this user can read it. The rights are set before the secret is written.
+pub fn write_private(file: &Path, text: &str) -> std::result::Result<(), String> {
+    let say = |e: std::io::Error| format!("{}: {e}", file.display());
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(say)?;
+    std::fs::write(file, "").map_err(say)?;
+    let user = format!("{}\\{}:F", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    run(Command::new(system("icacls.exe")).arg(file).args(["/inheritance:r", "/grant:r", &user]))?;
+    std::fs::write(file, text).map_err(say)
+}
+
+/// tar is a part of Windows 10 and 11 and reads zip archives.
+pub fn unpack(archive: &Path, folder: &Path) -> std::result::Result<(), String> {
+    run(Command::new(system("tar.exe")).arg("-xf").arg(archive).arg("-C").arg(folder)).map(drop)
+}
+
+fn script(file: &Path, args: &[(&str, &Path)]) -> std::result::Result<(), String> {
+    let mut command = Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
+    command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(file);
+    for (name, value) in args {
+        command.arg(name).arg(value);
+    }
+    run(&mut command).map(drop)
+}
+
+/// The program, the server's scripts, the shortcuts and the ports in Tailscale.
+pub fn install_server(root: &Path, harness: &Path) -> std::result::Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    script(&harness.join("server").join("install-shortcuts.ps1"), &[("-Root", root), ("-Exe", &exe)])
+}
+
+pub fn install_client(folder: &Path) -> std::result::Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    script(&folder.join("harness").join("client").join("install-windows.ps1"), &[("-Root", folder), ("-Exe", &exe)])
+}
+
+pub fn tailscale() -> PathBuf {
+    Path::new(&std::env::var("ProgramFiles").unwrap_or_default()).join("Tailscale").join("tailscale.exe")
+}
+
+/// Lets the clients reach the models and the task list.
+pub fn serve(root: &Path) -> std::result::Result<(), String> {
+    let tailscale = tailscale();
+    if !tailscale.exists() {
+        return Err("Чтобы подключать другие компьютеры, установите Tailscale с tailscale.com и войдите в него.".into());
+    }
+    let port = crate::core::port(&crate::core::read_config(root)?)?;
+    for port in [port, port + 1] {
+        let target = format!("tcp://127.0.0.1:{port}");
+        run(Command::new(&tailscale).args(["serve", "--bg", "--tcp", &port.to_string(), &target])).map_err(|_| "Войдите в Tailscale, иначе другие компьютеры не подключатся.".to_owned())?;
+    }
+    Ok(())
 }
 
 // --- the program itself ---------------------------------------------------------------------------------------------

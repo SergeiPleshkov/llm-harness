@@ -1,9 +1,19 @@
 //! Stand-ins for mac.rs on Linux, enough to run the tests and look at the window.
 
+use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::process::Command;
 
-pub const SHELL: &str = "/bin/bash";
-pub const KEY_COMMAND: &str = "cat \"$LLM_HARNESS_HOME/key\"";
+pub const ASK: bool = true;
+
+pub fn key_source() -> Value {
+    json!({ "keyCommand": "cat \"$LLM_HARNESS_HOME/key\"" })
+}
+pub fn shell(command: &str) -> Command {
+    let mut shell = Command::new("/bin/bash");
+    shell.args(["-lc", command]);
+    shell
+}
 
 pub fn store_key(key: &str) -> Result<(), String> {
     std::fs::write(crate::client::home().join("key"), key).map_err(|e| e.to_string())

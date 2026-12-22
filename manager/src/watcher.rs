@@ -6,6 +6,7 @@
 
 use crate::core::{self, Game, GameFolder, Marks, Mode, Phase, Row, Tasks};
 use crate::inbox::{Inbox, Post};
+use crate::setup::{self, Install, Steps};
 use crate::swap::{Job, SwapClient};
 use crate::win::{self, OwnedProcess, ProcessWatch, VideoMemory};
 use serde_json::{Value, json};
@@ -27,9 +28,12 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub enum Command {
     MainButton,
+    SecondButton,
     MarkGame(String),
     MarkNotGame,
     WindowOpen(bool),
+    /// A card was clicked.
+    Choose(usize),
     /// The answer to the laptop that showed this code.
     Pair(String, bool),
     Quit,
@@ -46,6 +50,14 @@ pub enum State {
     Fault,
 }
 
+/// One of the answers to a question, a card in the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub title: String,
+    pub text: String,
+    pub hint: String,
+}
+
 /// Everything the window and the tray show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -53,6 +65,7 @@ pub struct View {
     pub title: String,
     pub text: String,
     pub button: String,
+    pub second_button: String,
     pub note: String,
     pub list_title: String,
     pub rows: Vec<Row>,
@@ -60,6 +73,10 @@ pub struct View {
     pub programs: Vec<String>,
     /// A laptop that asks for the key: its name and code.
     pub pairing: Option<(String, String)>,
+    pub choices: Vec<Choice>,
+    pub selected: usize,
+    /// Percent of a download.
+    pub progress: Option<u8>,
 }
 
 impl State {
@@ -75,6 +92,24 @@ impl State {
 }
 
 impl View {
+    pub fn new(state: State, title: &str, text: &str, button: &str, note: &str) -> Self {
+        Self {
+            state,
+            title: title.into(),
+            text: text.into(),
+            button: button.into(),
+            second_button: String::new(),
+            note: note.into(),
+            list_title: String::new(),
+            rows: Vec::new(),
+            programs: Vec::new(),
+            pairing: None,
+            choices: Vec::new(),
+            selected: 0,
+            progress: None,
+        }
+    }
+
     /// For the window on a laptop.
     fn to_json(&self) -> String {
         let state = State::ALL.iter().find(|(state, _)| *state == self.state).map(|(_, name)| *name);
@@ -120,10 +155,28 @@ pub struct Watcher {
     memory_text: String,
     programs: Vec<String>,
     ticks: u64,
+    /// The download of the engine and the model on a new server.
+    install: Option<Install>,
+    /// A new server: how the installation went, and the first answer of the model.
+    installed: Option<Installed>,
+}
+
+struct Installed {
+    name: String,
+    steps: Steps,
+    /// None once the model has answered or failed.
+    check: Option<Check>,
+}
+
+enum Check {
+    /// llama-swap is not up yet, or a game runs.
+    Wait,
+    Asked(Job<Result<String, String>>),
 }
 
 impl Watcher {
-    pub fn new(root: PathBuf) -> Self {
+    /// `window_open`: the window has asked its questions before the watcher started.
+    pub fn new(root: PathBuf, window_open: bool) -> Self {
         let saved = root.join("run").join("manager.json");
         let saved = saved.exists().then(|| core::read_json(&saved));
         if let Some(Err(e)) = &saved {
@@ -143,16 +196,22 @@ impl Watcher {
             fault: None,
             inbox: None,
             tasks: Tasks::default(),
-            window_open: false,
+            window_open,
             memory: None,
             memory_text: String::new(),
             programs: Vec::new(),
             ticks: 0,
+            install: None,
+            installed: None,
         }
     }
 
     /// Returns after `Command::Quit`, with llama-swap stopped.
     pub fn run(mut self, commands: Receiver<Command>, publish: impl Fn(View)) {
+        if let Err(e) = crate::files::refresh(&self.root.join("harness")) {
+            self.log(&format!("could not refresh the scripts: {e}"));
+        }
+        self.install = Install::resume(&self.root);
         self.read_game_folders();
         // A game may already be running: the models have to wait, but the task list and the timer after the game do not.
         // Problems with the file are shown when llama-swap is about to start.
@@ -201,8 +260,10 @@ impl Watcher {
             let path = if let Phase::Game(g) = &self.mode.phase { format!(" ({})", g.path) } else { String::new() };
             self.log(&format!("mode: {before} -> {after}{path}"));
         }
+        self.follow_install();
         self.sync_swap(now);
         self.read_swap_events(now);
+        self.check_model();
         for post in self.inbox.iter().flat_map(|i| i.posts.try_iter()).collect::<Vec<_>>() {
             match post {
                 Post::Task(task) => self.tasks.post(&task, now),
@@ -226,6 +287,18 @@ impl Watcher {
                     win::kill(id);
                 }
                 self.fault = None;
+                self.installed = None;
+                self.install = Install::resume(&self.root);
+            }
+            Command::MainButton if self.installed.is_some() => {
+                // Something did not work: once more. What is there already is not downloaded again.
+                let repeat = self.installed.take().filter(|i| setup::first_error(&i.steps).is_some());
+                if repeat.is_some() {
+                    self.stop_swap();
+                    self.install = Install::resume(&self.root);
+                } else {
+                    setup::finish(&self.root);
+                }
             }
             Command::MainButton => self.set_manual(!self.mode.manual),
             Command::MarkGame(path) => {
@@ -251,7 +324,9 @@ impl Watcher {
                     inbox.answer_pairing(&code, accept);
                 }
             }
-            Command::Quit => {}
+            // The server works, only something around it does not.
+            Command::SecondButton if self.installed.take().is_some() => setup::finish(&self.root),
+            Command::SecondButton | Command::Choose(_) | Command::Quit => {}
         }
     }
 
@@ -310,6 +385,53 @@ impl Watcher {
         Ok(None)
     }
 
+    // --- a new server -----------------------------------------------------------------------------------------------
+
+    fn follow_install(&mut self) {
+        let Some(install) = &self.install else { return };
+        install.pause(!self.mode.models_allowed());
+        let Some(result) = install.poll() else { return };
+        let name = install.name.clone();
+        self.install = None;
+        match result {
+            Ok(steps) => {
+                self.log("installed, asking the model");
+                self.installed = Some(Installed { name, steps, check: Some(Check::Wait) });
+            }
+            Err(e) => self.set_fault(e),
+        }
+    }
+
+    /// The model has to answer once before the window says that the server works.
+    fn check_model(&mut self) {
+        let allowed = self.mode.models_allowed();
+        let Some(installed) = &mut self.installed else { return };
+        match &installed.check {
+            Some(Check::Wait) => {
+                if allowed && let Some(swap) = self.swap.as_ref().filter(|s| s.applied == "resume") {
+                    let question = json!({ "model": "heavy", "max_tokens": 8, "messages": [{ "role": "user", "content": "Say OK." }] });
+                    installed.check = Some(Check::Asked(swap.client.post("/v1/chat/completions", question.to_string(), Duration::from_secs(300))));
+                }
+            }
+            Some(Check::Asked(job)) => {
+                let Some(answer) = job.poll() else { return };
+                let answer = answer.unwrap_or_else(|| Err("no answer".into()));
+                if answer.is_err() && !allowed {
+                    installed.check = Some(Check::Wait); // a game took the GPU
+                    return;
+                }
+                installed.check = None;
+                let text = format!("the model answered: {}", answer.as_ref().map_or_else(String::as_str, |_| "ok"));
+                installed.steps[0].1 = answer.map(drop).map_err(|e| format!("Модель не ответила: {e}. Подробности в журнале llama-swap.log."));
+                if setup::first_error(&installed.steps).is_none() {
+                    setup::finish(&self.root);
+                }
+                self.log(&text);
+            }
+            None => {}
+        }
+    }
+
     // --- llama-swap -------------------------------------------------------------------------------------------------
 
     fn stop_swap(&mut self) {
@@ -334,7 +456,7 @@ impl Watcher {
         if self.inbox.is_none()
             && let (Ok(port), Ok(key)) = (core::port(cfg), read_key(cfg))
         {
-            match crate::inbox::start(port + 1, &key) {
+            match crate::inbox::start(port + 1, &key, json!({ "model": cfg["alias"], "context": cfg["slotCtx"] })) {
                 Ok(inbox) => self.inbox = Some(inbox),
                 Err(e) => self.log(&format!("no task list, port {}: {e}", port + 1)),
             }
@@ -393,6 +515,9 @@ impl Watcher {
     }
 
     fn sync_swap(&mut self, now: Instant) {
+        if self.install.is_some() {
+            return;
+        }
         let allowed = self.mode.models_allowed();
         let Some(swap) = &mut self.swap else {
             // Never started while a game runs: a fresh llama-swap would accept requests before the pause reaches it.
@@ -493,9 +618,14 @@ impl Watcher {
         const FREE_GPU: &str = "Освободить видеокарту";
         let allowed = self.mode.models_allowed();
         let mut rows = self.tasks.rows(allowed, now);
+        let mut list_title = if allowed { "Задачи" } else { "Ждут" };
+        let mut progress = None;
+        let mut second_button = String::new();
         let (state, title, text, button, note) = match (&self.mode.phase, &self.fault, &self.swap) {
             (Phase::Game(game), ..) => {
-                let after = if self.tasks.is_empty() { "Вернутся сами" } else { "Очередь продолжится" };
+                let after = if self.install.is_some() {
+                    "Установка продолжится"
+                } else if self.tasks.is_empty() { "Вернутся сами" } else { "Очередь продолжится" };
                 let text = format!("Модели выгружены.\n{after} после выхода из игры.");
                 (State::Game, format!("Игра: {}", game.name), text, "", "Делать ничего не нужно")
             }
@@ -509,6 +639,32 @@ impl Watcher {
                 (State::Cooldown, "Игра закрыта".into(), text, "", "")
             }
             (_, Some(fault), _) => (State::Fault, "Ошибка".into(), fault.clone(), "Повторить", ""),
+            _ if self.install.is_some() => {
+                let install = self.install.as_ref().unwrap();
+                progress = Some(install.percent());
+                let step = install.step();
+                let what = if step.is_empty() { format!("Скачано {}%.", install.percent()) } else { step };
+                let text = format!("{what} Окно можно закрыть: установка продолжится, а на время игры остановится.");
+                (State::Loading, format!("Ставлю {}", install.name), text, "", "Делать ничего не нужно")
+            }
+            _ if self.installed.is_some() => {
+                let installed = self.installed.as_ref().unwrap();
+                if installed.check.is_some() {
+                    (State::Loading, "Проверяю модель".into(), format!("{} загружается в видеокарту и отвечает на первый вопрос.", installed.name), "", "Это займёт до минуты")
+                } else {
+                    rows = setup::rows(&installed.steps);
+                    list_title = "Настройка";
+                    match setup::first_error(&installed.steps) {
+                        None => (State::Ready, "Сервер работает".into(), "Модель загружается сама, когда нужна, и уступает видеокарту играм.".into(), "Готово", ""),
+                        Some(e) => {
+                            if installed.steps[0].1.is_ok() {
+                                second_button = "Оставить так".into();
+                            }
+                            (State::Fault, "Настроено не всё".into(), e.clone(), "Повторить", "")
+                        }
+                    }
+                }
+            }
             (_, _, swap) => {
                 let stopped = |m: &&Value| !matches!(m["state"].as_str(), Some("stopped" | "shutdown"));
                 match swap.as_ref().and_then(|s| Some((s, s.models.iter().find(stopped)?))) {
@@ -532,10 +688,9 @@ impl Watcher {
                 }
             }
         };
-        let list_title = if allowed { "Задачи" } else { "Ждут" }.into();
         // No window may open over a game: the question waits until it is closed.
         let pairing = self.inbox.as_ref().filter(|_| state != State::Game).and_then(Inbox::pairing);
-        View { state, title, text, button: button.into(), note: note.into(), list_title, rows, programs: self.programs.clone(), pairing }
+        View { rows, second_button, list_title: list_title.into(), programs: self.programs.clone(), pairing, progress, ..View::new(state, &title, &text, button, note) }
     }
 
     // --- files ------------------------------------------------------------------------------------------------------

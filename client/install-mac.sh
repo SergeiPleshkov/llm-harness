@@ -28,7 +28,7 @@ if [ ! -f "$cfg" ]; then
   cat > "$cfg" <<EOF
 {
   "url": "${url%/}",
-  "model": "qwen4-35b-a3b",
+  "model": "${LLM_MODEL:-qwen4-35b-a3b}",
   "keyCommand": "security find-generic-password -a \\"\$USER\\" -s llm-harness -w"
 }
 EOF

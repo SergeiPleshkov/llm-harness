@@ -1,18 +1,20 @@
 //! LLM Manager: a tray program that owns llama-swap and keeps the GPU free while a game runs.
 //! Started without arguments it opens its window; `--tray` (used at logon) does not. `--root DIR` is the folder with
-//! server.json, by default the folder of the program.
+//! server.json, by default the folder of the program. `--client` (from the shortcuts of a client) shows the state of
+//! another computer. Without either and without a server.json it asks what this computer is: see setup.rs.
 //!
 //! On macOS it is the laptop's side: the same window under an icon in the menu bar, with the state of the desktop.
 #![windows_subsystem = "windows"]
 
-#[cfg(not(windows))]
 mod client;
 mod core;
+mod files;
 mod inbox;
-#[cfg(not(windows))]
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "other_laptop.rs")]
+#[cfg_attr(windows, path = "win_laptop.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos")), path = "other_laptop.rs")]
 mod laptop;
+mod setup;
 mod swap;
 mod watcher;
 #[cfg_attr(windows, path = "win.rs")]
@@ -30,6 +32,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
+use setup::Role;
 use std::time::{Duration, Instant};
 use watcher::{Command, State, View, Watcher};
 
@@ -66,29 +69,47 @@ fn with_ui(action: impl FnOnce(&mut Ui) + Send + 'static) {
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1)).map(PathBuf::from);
-    let root = root.or_else(|| Some(std::env::current_exe().ok()?.parent()?.to_path_buf())).unwrap_or_default();
-    let tray_only = args.iter().any(|a| a == "--tray");
-    #[cfg(not(windows))]
-    if cfg!(target_os = "macos") || args.iter().any(|a| a == "--client") {
-        if let Err(e) = run_client(tray_only) {
-            win::show_error(&format!("LLM Manager не запустился: {e}"));
-            std::process::exit(1);
+    let has = |name: &str| args.iter().any(|a| a == name);
+    let given = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    let tray_only = has("--tray");
+    let result = if cfg!(target_os = "macos") || (cfg!(not(windows)) && has("--client")) {
+        #[cfg(not(windows))]
+        let result = run_client(tray_only);
+        #[cfg(windows)]
+        let result = Ok(());
+        result
+    } else if has("--client") {
+        run(Some(Role::Client), PathBuf::new(), tray_only)
+    } else {
+        let own = given.clone().or_else(|| Some(std::env::current_exe().ok()?.parent()?.to_path_buf())).unwrap_or_default();
+        if given.is_some() || own.join("server.json").exists() {
+            run(Some(Role::Server(own.clone())), own, tray_only)
+        } else {
+            let root = PathBuf::from(format!(r"{}\llm", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())));
+            // A copy from a download folder, started where everything is installed.
+            let installed = root.join("llm-manager.exe");
+            if installed.exists() && root.join("server.json").exists() {
+                std::process::Command::new(installed).spawn().map(drop).map_err(Into::into)
+            } else {
+                run(None, root, false)
+            }
         }
-        return;
-    }
-    if let Err(e) = run(root, tray_only) {
+    };
+    if let Err(e) = result {
         win::show_error(&format!("LLM Manager не запустился: {e}"));
         std::process::exit(1);
     }
 }
 
-fn run(root: PathBuf, tray_only: bool) -> Result<(), Box<dyn Error>> {
+/// `role`: None asks the user.
+fn run(role: Option<Role>, root: PathBuf, tray_only: bool) -> Result<(), Box<dyn Error>> {
     if !win::single_instance(|| with_ui(Ui::open))? {
         return Ok(()); // the one that already runs opens its window
     }
-    for folder in ["run", "logs"] {
-        std::fs::create_dir_all(root.join(folder))?;
+    if let Some(Role::Server(root)) = &role {
+        for folder in ["run", "logs"] {
+            std::fs::create_dir_all(root.join(folder))?;
+        }
     }
     let log_root = root.clone();
     std::panic::set_hook(Box::new(move |info| watcher::log_event(&log_root, &format!("panic: {info}"))));
@@ -98,6 +119,7 @@ fn run(root: PathBuf, tray_only: bool) -> Result<(), Box<dyn Error>> {
     let tray = Tray::new()?;
     tray.set_state_icon(dot(state_color(State::Free)));
     tray.set_hint("LLM Manager".into());
+    tray.set_server(matches!(role, Some(Role::Server(_))));
     let send = |command: fn() -> Command| {
         let commands = commands.clone();
         move || drop(commands.send(command()))
@@ -113,7 +135,21 @@ fn run(root: PathBuf, tray_only: bool) -> Result<(), Box<dyn Error>> {
     UI.set(Some(Ui::new(commands, Icon::Tray(tray))));
 
     let watcher = std::thread::spawn(move || {
-        Watcher::new(root).run(received, |view| with_ui(|ui| ui.show_view(view)));
+        let publish = |view| with_ui(|ui| ui.show_view(view));
+        let asked = role.is_none();
+        match role.unwrap_or_else(|| setup::choose(&root, &received, &publish)) {
+            Role::Server(root) => {
+                with_ui(|ui| ui.set_server());
+                Watcher::new(root, asked).run(received, publish);
+            }
+            Role::Client => {
+                if let Err(e) = files::refresh(&laptop::harness()) {
+                    client::log(&format!("could not refresh the scripts: {e}"));
+                }
+                client::Client::new(asked).run(received, publish);
+            }
+            Role::None => {}
+        }
         let _ = slint::quit_event_loop();
     });
     if !tray_only {
@@ -146,7 +182,7 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
         laptop::set_at_login(true);
     }
     let watcher = std::thread::spawn(move || {
-        client::Client::new().run(received, |view| with_ui(|ui| ui.show_view(view)));
+        client::Client::new(false).run(received, |view| with_ui(|ui| ui.show_view(view)));
         let _ = slint::quit_event_loop();
     });
     if !tray_only || !client::Client::configured() {
@@ -164,6 +200,12 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
 impl Ui {
     fn new(commands: Sender<Command>, tray: Icon) -> Self {
         Self { commands, tray, window: None, view: None, tray_view: None, retry: Timer::default(), asked: None }
+    }
+
+    fn set_server(&mut self) {
+        if let Icon::Tray(tray) = &self.tray {
+            tray.set_server(true);
+        }
     }
 
     /// A click on the icon in the menu bar: puts the window away, unless another program covers it.
@@ -199,6 +241,8 @@ impl Ui {
         }
         window.on_button_clicked(|| with_ui(|ui| ui.press(true)));
         window.on_second_button_clicked(|| with_ui(|ui| ui.press(false)));
+        let commands = self.commands.clone();
+        window.on_choose(move |i| drop(commands.send(Command::Choose(i as usize))));
         window.window().on_close_requested(|| {
             with_ui(Ui::close);
             CloseRequestResponse::HideWindow
@@ -243,7 +287,8 @@ impl Ui {
             // The question may have replaced another button just before the click.
             Some(_) if self.asked.is_none_or(|at| at.elapsed() < Duration::from_secs(1)) => return,
             Some((_, code)) => Command::Pair(code.clone(), main),
-            None => Command::MainButton,
+            None if main => Command::MainButton,
+            None => Command::SecondButton,
         };
         let _ = self.commands.send(command);
     }
@@ -304,9 +349,15 @@ fn fill(window: &MainWindow, view: &View) {
         window.set_second_button_text("Отклонить".into());
         window.set_paused(true);
         window.set_tasks(ModelRc::default());
+        window.set_choices(ModelRc::default());
+        window.set_progress(-1.0);
         return;
     }
-    window.set_second_button_text("".into());
+    window.set_second_button_text(view.second_button.as_str().into());
+    let choice = |c: &watcher::Choice| Choice { title: c.title.as_str().into(), text: c.text.as_str().into(), hint: c.hint.as_str().into() };
+    window.set_choices(model(view.choices.iter().map(choice)));
+    window.set_selected(view.selected as i32);
+    window.set_progress(view.progress.map_or(-1.0, |p| p as f32 / 100.0));
     let (r, g, b) = state_color(view.state);
     window.set_state_color(Color::from_rgb_u8(r, g, b));
     window.set_status_title(view.title.as_str().into());

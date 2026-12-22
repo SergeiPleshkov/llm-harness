@@ -1,10 +1,10 @@
 // Installs the harness into this machine's user-level Claude Code config:
 //   - ~/.llm-harness/config.json: the llama-server endpoint (kept if it exists). On the desktop it is derived from
-//     C:\llm\server.json; with --remote (the laptop) it is the desktop's Tailscale URL, key from the macOS Keychain
+//     C:\llm\server.json (or --server <file>); with --remote (the laptop) it is the desktop's Tailscale URL, key from the macOS Keychain
 //   - SessionStart and PreToolUse(Read) hooks + statusLine in ~/.claude/settings.json (a timestamped backup is written first)
 //   - skills from harness/skills linked into ~/.claude/skills; ~/.llm-harness/repo linked to this repo (skills use it)
 // Re-running is safe. Other hooks and a custom statusLine are left alone.
-//   node install.mjs [--remote http://<desktop-tailscale-ip>:8080] [--uninstall]
+//   node install.mjs [--remote http://<desktop-tailscale-ip>:8080 | --server <file>] [--uninstall]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +18,7 @@ if (argv.includes('--remote') && !/^https?:\/\/\S+$/.test(remote || '')) {
   console.error('usage: node install.mjs [--remote http://<desktop>:8080] [--uninstall]');
   process.exit(2);
 }
+const serverFile = argv.includes('--server') ? path.resolve(argv[argv.indexOf('--server') + 1] || '') : 'C:\\llm\\server.json';
 const KEYCHAIN = 'security find-generic-password -a "$USER" -s llm-harness -w';
 const repo = path.dirname(fileURLToPath(import.meta.url));
 const fwd = (p) => p.replace(/\\/g, '/');
@@ -101,13 +102,15 @@ for (const { what, target, link } of links) {
 // 3. harness config (install only; never overwritten, never removed)
 if (!uninstall) {
   const cfgFile = path.join(harnessHome(), 'config.json');
+  let file = {};
+  if (!remote && fs.existsSync(serverFile)) file = JSON.parse(fs.readFileSync(serverFile, 'utf8').replace(/^\uFEFF/, ''));
   if (fs.existsSync(cfgFile)) {
     console.log(`config kept: ${cfgFile}`);
   } else {
-    const server = remote ? {} : readJson('C:\\llm\\server.json', {});
+    const server = remote ? {} : { ...file, ...file.profiles?.[file.profile] };
     const endpoint = remote
       ? { name: 'desktop', url: remote.replace(/\/+$/, ''), model: 'qwen4-35b-a3b', keyCommand: KEYCHAIN }
-      : { name: 'desktop', url: `http://127.0.0.1:${server.port ?? 8080}`, model: server.alias ?? server.profiles?.[server.profile]?.alias ?? 'qwen4-35b-a3b',
+      : { name: 'desktop', url: `http://127.0.0.1:${server.port ?? 8080}`, model: server.alias ?? 'qwen4-35b-a3b', ...(server.slotCtx ? { context: server.slotCtx } : {}),
           keyFile: server.apiKeyFile ?? 'C:\\llm\\secrets\\api-key.txt' };
     const cfg = { endpoints: [endpoint], probeTimeoutMs: 1500, cacheTtlMs: 30000 };
     fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
@@ -117,7 +120,11 @@ if (!uninstall) {
   // 4. Qwen Code (the qexec executor): no usage statistics, telemetry or self-updates; written only if absent
   const qwenFile = path.join(os.homedir(), '.qwen', 'settings.json');
   if (!fs.existsSync(qwenFile)) {
-    const qwen = { privacy: { usageStatisticsEnabled: false }, telemetry: { enabled: false }, general: { enableAutoUpdate: false }, $version: 4 };
+    // The slot holds the prompt and the answer together.
+    const context = readJson(cfgFile, {}).endpoints?.[0]?.context;
+    const answer = Math.min(32768, Math.floor(context / 5));
+    const model = context ? { model: { generationConfig: { contextWindowSize: context - answer, samplingParams: { max_tokens: answer } } } } : {};
+    const qwen = { ...model, privacy: { usageStatisticsEnabled: false }, telemetry: { enabled: false }, general: { enableAutoUpdate: false }, $version: 4 };
     fs.mkdirSync(path.dirname(qwenFile), { recursive: true });
     fs.writeFileSync(qwenFile, JSON.stringify(qwen, null, 2) + '\n');
     console.log(`qwen-code settings written: ${qwenFile}`);

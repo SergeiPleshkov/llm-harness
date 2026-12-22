@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 
 export struct TaskRow { name: string, status: string }
+export struct Choice { title: string, text: string, hint: string }
 export struct Program { name: string, path: string }
 
 component BigButton inherits Rectangle {
@@ -30,6 +31,40 @@ component BigButton inherits Rectangle {
     Text { text: root.text; color: root.text-color; font-size: 15px; font-weight: 600; accessible-role: none; }
 }
 
+component Card inherits Rectangle {
+    in property <Choice> choice;
+    in property <bool> selected;
+    callback clicked();
+
+    background: selected ? #16325A : touch.has-hover ? #18253A : #121C2D;
+    border-color: focus.has-focus || selected ? #4A90E2 : #26364D;
+    border-width: 1px;
+    border-radius: 8px;
+    accessible-role: radio-button;
+    accessible-label: root.choice.title;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 4px;
+        HorizontalLayout {
+            Text { text: root.choice.title; color: #E5EAF2; font-size: 15px; font-weight: 600; horizontal-stretch: 1; }
+            Text { text: root.choice.hint; color: #7FB3F0; font-size: 12px; vertical-alignment: center; }
+        }
+        Text { text: root.choice.text; color: #A9B7CA; font-size: 13px; wrap: word-wrap; }
+    }
+}
+
 export component MainWindow inherits Window {
     in property <color> state-color: #64748B;
     in property <string> status-title;
@@ -40,6 +75,11 @@ export component MainWindow inherits Window {
     in property <string> list-title;
     in property <[TaskRow]> tasks;
     in property <string> second-button-text;
+    // A question: the cards to choose from.
+    in property <[Choice]> choices;
+    in property <int> selected;
+    callback choose(int);
+    in property <float> progress: -1;   // 0 to 1, less than 0 without a download
     callback button-clicked();
     callback second-button-clicked();
     // On the laptop the icon in the menu bar has no menu, so the window has one.
@@ -100,8 +140,25 @@ export component MainWindow inherits Window {
             }
         }
         Rectangle { height: 8px; }
-        Text { text: root.status-text; color: #A9B7CA; wrap: word-wrap; }
-        Rectangle { height: 20px; }
+        if root.progress >= 0: Rectangle {
+            height: 22px;
+            Rectangle {
+                y: 4px;
+                height: 8px;
+                border-radius: 4px;
+                background: #26364D;
+                clip: true;
+                Rectangle { x: 0px; width: parent.width * min(root.progress, 1); border-radius: 4px; background: #4A90E2; }
+            }
+        }
+        if root.status-text != "": Text { text: root.status-text; color: #A9B7CA; wrap: word-wrap; }
+        Rectangle { height: root.status-text != "" ? 20px : 6px; }
+
+        for choice[i] in root.choices: VerticalLayout {
+            padding-bottom: 10px;
+            Card { choice: choice; selected: i == root.selected; clicked => { root.choose(i); } }
+        }
+        if root.choices.length > 0: Rectangle { height: 6px; }
 
         if root.tasks.length > 0: Text { text: root.list-title; color: #91A8C4; font-size: 12px; }
         if root.tasks.length > 0: Rectangle { height: 7px; }
@@ -153,6 +210,7 @@ export component MenuBarIcon inherits SystemTrayIcon {
 export component Tray inherits SystemTrayIcon {
     in property <image> state-icon;
     in property <string> hint;
+    in property <bool> server: true;  // has games to mark and models to stop
     in property <bool> in-game;
     in property <[Program]> programs;
     callback open();
@@ -167,13 +225,13 @@ export component Tray inherits SystemTrayIcon {
     Menu {
         MenuItem { title: "Открыть"; activated => { root.open(); } }
         MenuSeparator { }
-        if !root.in-game: Menu {
+        if root.server && !root.in-game: Menu {
             title: "Это игра";
             for program in root.programs: MenuItem { title: program.name; activated => { root.mark-game(program.path); } }
         }
         if root.in-game: MenuItem { title: "Это не игра"; activated => { root.mark-not-game(); } }
-        MenuItem { title: "Журнал"; activated => { root.open-logs(); } }
+        if root.server: MenuItem { title: "Журнал"; activated => { root.open-logs(); } }
         MenuSeparator { }
-        MenuItem { title: "Выход (модели остановятся)"; activated => { root.quit(); } }
+        MenuItem { title: root.server ? "Выход (модели остановятся)" : "Выход"; activated => { root.quit(); } }
     }
 }

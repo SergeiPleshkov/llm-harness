@@ -73,3 +73,31 @@ pub fn menu_open() -> bool {
 pub fn dress(_window: isize, _background: (u8, u8, u8), _text: (u8, u8, u8)) {}
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn bring_to_front(_window: isize) {}
+
+// --- a new server or client -----------------------------------------------------------------------------------------
+
+pub fn random(bytes: &mut [u8]) {
+    std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, bytes)).expect("no random numbers");
+}
+pub fn quiet(command: &mut Command) -> &mut Command {
+    command
+}
+pub fn free_space(_folder: &Path) -> Option<u64> {
+    None
+}
+pub fn write_private(file: &Path, text: &str) -> Result<(), String> {
+    std::fs::write(file, text).map_err(|e| e.to_string())
+}
+pub fn unpack(archive: &Path, folder: &Path) -> Result<(), String> {
+    let status = Command::new("unzip").args(["-qo"]).arg(archive).arg("-d").arg(folder).status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(status.to_string()) }
+}
+pub fn install_server(_root: &Path, _harness: &Path) -> Result<(), String> {
+    Ok(())
+}
+pub fn install_client(_folder: &Path) -> Result<(), String> {
+    Ok(())
+}
+pub fn serve(_root: &Path) -> Result<(), String> {
+    Err("Нужен Tailscale.".into())
+}

@@ -10,14 +10,26 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSBundle, NSError, NSString, NSURL, NSUserDefaults, ns_string};
 use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Command;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const SHELL: &str = "/bin/zsh";
+pub const ASK: bool = true;
 /// Reads the key from the Keychain; the hooks and skills run the same command.
-pub const KEY_COMMAND: &str = "security find-generic-password -a \"$USER\" -s llm-harness -w";
+const KEY_COMMAND: &str = "security find-generic-password -a \"$USER\" -s llm-harness -w";
+
+pub fn key_source() -> Value {
+    json!({ "keyCommand": KEY_COMMAND })
+}
+
+/// A login shell: a program started from the Finder has a short PATH, without node.
+pub fn shell(command: &str) -> Command {
+    let mut shell = Command::new("/bin/zsh");
+    shell.args(["-lc", command]);
+    shell
+}
 
 pub fn store_key(key: &str) -> Result<(), String> {
     let user = std::env::var("USER").unwrap_or_default();

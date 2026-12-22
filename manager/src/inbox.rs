@@ -86,11 +86,12 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 /// Listens until the process ends.
-pub fn start(port: u16, key: &str) -> std::io::Result<Inbox> {
+/// `model` tells a new client what is served: `{ model, context }`.
+pub fn start(port: u16, key: &str, model: Value) -> std::io::Result<Inbox> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let (tx, posts) = sync_channel(200);
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let server = Arc::new(Server { key: key.to_owned(), posts: tx, shared: shared.clone() });
+    let server = Arc::new(Server { key: key.to_owned(), model, posts: tx, shared: shared.clone() });
     let clients = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -138,6 +139,7 @@ struct Request {
 
 struct Server {
     key: String,
+    model: Value,
     posts: SyncSender<Post>,
     shared: Arc<Mutex<Shared>>,
 }
@@ -210,7 +212,7 @@ impl Server {
                     Some(false) => ("403 Forbidden", String::new()),
                     Some(true) => {
                         shared.pairing = None; // the key is given once
-                        ("200 OK", json!({ "key": self.key }).to_string())
+                        ("200 OK", json!({ "key": self.key, "model": self.model["model"], "context": self.model["context"] }).to_string())
                     }
                 }
             }
@@ -277,7 +279,7 @@ mod tests {
 
     #[test]
     fn accepts_only_requests_with_the_key() {
-        let inbox = start(18091, "k").unwrap();
+        let inbox = start(18091, "k", Value::Null).unwrap();
         inbox.publish("{\"state\":\"ready\"}".into());
         let status = |request: &str, headers: &str, body: &str| send(18091, request, headers, body).0;
         assert_eq!(status("POST /tasks", KEY, "{\"title\":\"Правка\"}"), "204");
@@ -297,7 +299,7 @@ mod tests {
 
     #[test]
     fn gives_the_key_only_after_the_answer() {
-        let inbox = start(18093, "k").unwrap();
+        let inbox = start(18093, "k", json!({ "model": "m", "context": 9 })).unwrap();
         let ask = |id: &str| send(18093, "POST /pair", "X-LLM-Harness: 1\r\n", &json!({ "id": id, "name": "Mac\nBook" }).to_string());
         let (a, b) = ("0000002a".to_owned() + &"0".repeat(24), "f".repeat(32));
         assert_eq!(send(18093, "POST /pair", "", "{}").0, "400", "a web page cannot ask");
@@ -309,7 +311,7 @@ mod tests {
         assert_eq!(ask(&a).0, "202", "an answer to another code");
         inbox.answer_pairing("0042", true);
         assert_eq!(inbox.pairing(), None);
-        assert_eq!(ask(&a), ("200".into(), "{\"key\":\"k\"}".into()));
+        assert_eq!(ask(&a), ("200".into(), "{\"key\":\"k\",\"model\":\"m\",\"context\":9}".into()));
         assert_eq!(ask(&a).0, "202", "the key is given once");
         inbox.answer_pairing("0042", false);
         assert_eq!(ask(&a), ("403".into(), String::new()));

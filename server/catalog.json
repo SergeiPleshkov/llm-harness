@@ -1,0 +1,32 @@
+{
+  "engine": [
+    { "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13001/llama-b13001-bin-win-cuda-13.5-x64.zip", "size": 300000000, "sha256": "", "unpack": "bin/b13001" },
+    { "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13001/cudart-llama-bin-win-cuda-13.5-x64.zip", "size": 400000000, "sha256": "", "unpack": "bin/b13001" },
+    { "url": "https://github.com/mostlygeek/llama-swap/releases/download/v285/llama-swap_285_windows_amd64.zip", "size": 10000000, "sha256": "", "unpack": "bin/llama-swap" }
+  ],
+  "models": [
+    {
+      "profile": "qwen4",
+      "name": "Qwen4 35B",
+      "text": "Самая сильная, для задач с кодом",
+      "vramGiB": 30,
+      "files": [
+        { "url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "size": 10900000, "sha256": "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c", "to": "models/qwen4" },
+        { "url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "size": 28000000000, "sha256": "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634", "to": "models/qwen4" },
+        { "url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", "size": 4900000000, "sha256": "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7", "to": "models/qwen4" },
+        { "url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/5582a44ed7ba36fa308da296ca31b1fd8874bb23/mmproj-Qwen4-35B-A3B-Q8_0.gguf", "size": 614000000, "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491", "to": "models/qwen4" },
+        { "url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e/mtp-Qwen4-35B-A3B-Q4_0.gguf", "size": 1090000000, "sha256": "65db70f620a446b38b027c5e74ae6414b4a082b0fb357fc2d92cdd245f1256e5", "to": "models/qwen4" }
+      ]
+    },
+    {
+      "profile": "gemma4",
+      "name": "Gemma 4 12B",
+      "text": "Легче, для карт с меньшей памятью",
+      "vramGiB": 11,
+      "files": [
+        { "url": "https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/40f93e48293c7a12c1608d2a8959d2084641f5fb/gemma-4-12B-it-Q4_0.gguf", "size": 7220000000, "sha256": "3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70", "to": "models/gemma4" },
+        { "url": "https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/202658970530b31541cd0b645a9c198bed2a615e/mmproj-gemma-4-12B-it-Q8_0.gguf", "size": 159000000, "sha256": "6b1088334bda27d7f293dcf426c0efaf1f1f20b65415ea354b695dbed9a0d65d", "to": "models/gemma4" }
+      ]
+    }
+  ]
+}

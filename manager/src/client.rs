@@ -4,7 +4,9 @@
 use crate::core::{self, Row};
 use crate::inbox::{PAIR_HEADER, pair_code};
 use crate::laptop as os;
+use crate::setup::{self, Steps};
 use crate::watcher::{Command, State, View};
+use crate::win;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,8 @@ const TICK: Duration = Duration::from_secs(2);
 /// How often the desktop is asked while nobody looks at the window.
 const BACKGROUND: Duration = Duration::from_secs(15);
 const ANSWER: Duration = Duration::from_secs(3);
+/// The model of the server when it does not say another one.
+const MODEL: &str = "qwen4-35b-a3b";
 /// The same as in README.md.
 const QWEN_CODE: &str = "@qwen-code/qwen-code@0.26.4";
 
@@ -35,7 +39,7 @@ pub fn log(text: &str) {
 }
 
 fn user_home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
 }
 
 /// Where the desktop answers.
@@ -53,7 +57,7 @@ enum Stage {
     Found { url: String, name: String },
     Pairing { url: String, id: String, since: Instant },
     /// What was set up and whether it worked.
-    Done(Vec<(&'static str, Result<(), String>)>),
+    Done(Steps),
     Connected(Desktop),
 }
 
@@ -67,32 +71,24 @@ pub struct Client {
 }
 
 fn view(state: State, title: &str, text: &str, button: &str, note: &str) -> View {
-    View {
-        state,
-        title: title.into(),
-        text: text.into(),
-        button: button.into(),
-        note: note.into(),
-        list_title: String::new(),
-        rows: Vec::new(),
-        programs: Vec::new(),
-        pairing: None,
-    }
+    View::new(state, title, text, button, note)
 }
 
 impl Client {
-    pub fn new() -> Self {
+    /// `window_open`: the window has asked its questions before the client started.
+    pub fn new(window_open: bool) -> Self {
         let logs = home().join("logs");
         Self {
             stage: Stage::Search,
             view: view(State::Free, "Подключаюсь", "", "", ""),
-            window_open: false,
+            window_open,
             asked: None,
             failures: 0,
             journals: [Journal::new(logs.join("delegations.jsonl")), Journal::new(logs.join("gen.jsonl"))],
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn configured() -> bool {
         endpoint().is_some()
     }
@@ -140,9 +136,9 @@ impl Client {
                 self.show_stage();
             }
             Stage::Pairing { url, id, since } => match pair(url, id) {
-                Ok(Answer::Key(key)) => {
+                Ok(Answer::Key(key, served)) => {
                     let url = url.clone();
-                    self.stage = Stage::Done(set_up(&url, &key, publish));
+                    self.stage = Stage::Done(set_up(&url, &key, &served, publish));
                     self.show_stage();
                 }
                 Ok(Answer::Wait) => self.show_stage(),
@@ -188,7 +184,7 @@ impl Client {
 
     fn show_stage(&mut self) {
         self.view = match &self.stage {
-            Stage::NoTailscale => view(State::Fault, "Нужен Tailscale", "Установите его на мак и ПК и войдите\nв один аккаунт.", "Скачать Tailscale", ""),
+            Stage::NoTailscale => view(State::Fault, "Нужен Tailscale", "Установите его на этот компьютер и на ПК\nи войдите в один аккаунт.", "Скачать Tailscale", ""),
             Stage::NotFound => {
                 let text = "Проверьте, что ПК включён, на нём открыт LLM Manager, а Tailscale работает на обоих компьютерах.";
                 view(State::Fault, "ПК не найден", text, "Искать снова", "")
@@ -202,13 +198,13 @@ impl Client {
                 view(State::Loading, "Подтвердите на ПК", &text, "", "Жду ответа")
             }
             Stage::Done(steps) => {
-                let failed = steps.iter().find_map(|(_, result)| result.as_ref().err());
+                let failed = setup::first_error(steps);
                 let mut view = match failed {
                     None => view(State::Ready, "Всё настроено", "Откройте новый сеанс Claude Code.", "Готово", ""),
                     Some(e) => view(State::Fault, "Настроено не всё", e, "Повторить", ""),
                 };
                 view.list_title = "Настройка".into();
-                view.rows = steps.iter().map(|(name, r)| Row { name: (*name).into(), status: if r.is_ok() { "готово" } else { "не вышло" }.into() }).collect();
+                view.rows = setup::rows(steps);
                 view
             }
             Stage::Search | Stage::Connected(_) => return,
@@ -231,7 +227,7 @@ impl Client {
                 if let Some(endpoint) = endpoint()
                     && let Ok(key) = read_key(&endpoint)
                 {
-                    self.stage = Stage::Done(set_up(core::text(&endpoint["url"]).trim_end_matches('/'), &key, publish));
+                    self.stage = Stage::Done(set_up(core::text(&endpoint["url"]).trim_end_matches('/'), &key, &endpoint, publish));
                     self.show_stage();
                 } else {
                     self.stage = Stage::Search;
@@ -291,12 +287,18 @@ fn read_key(endpoint: &Value) -> Result<String, String> {
     let text = if let Some(name) = endpoint["keyEnv"].as_str() {
         std::env::var(name).map_err(|e| e.to_string())?
     } else if let Some(command) = endpoint["keyCommand"].as_str() {
-        output(std::process::Command::new("/bin/sh").args(["-c", command]))?
+        output(&mut if cfg!(windows) { os::shell(command) } else { sh(command) })?
     } else {
         std::fs::read_to_string(core::text(&endpoint["keyFile"])).map_err(|e| e.to_string())?
     };
     let key = text.lines().next().unwrap_or_default().trim().to_owned();
     if key.is_empty() { Err("the key is empty".into()) } else { Ok(key) }
+}
+
+fn sh(command: &str) -> std::process::Command {
+    let mut sh = std::process::Command::new("/bin/sh");
+    sh.args(["-c", command]);
+    sh
 }
 
 /// The status and the body. Err: no answer.
@@ -333,8 +335,11 @@ fn peers(status: &Value) -> Vec<(String, String)> {
 }
 
 fn search() -> Stage {
+    #[cfg(windows)]
+    let places = [win::tailscale()];
+    #[cfg(not(windows))]
     let places = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
-    let Some(tailscale) = places.iter().find(|p| Path::new(p).exists()) else { return Stage::NoTailscale };
+    let Some(tailscale) = places.iter().find(|p| Path::new(*p).exists()) else { return Stage::NoTailscale };
     let status = output(std::process::Command::new(tailscale).args(["status", "--json"])).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
     for (address, name) in peers(&status.unwrap_or_default()) {
         let hello = request("GET", &format!("http://{address}:8081/hello"), None, "");
@@ -347,7 +352,7 @@ fn search() -> Stage {
 
 fn random_id() -> String {
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).expect("no random numbers");
+    win::random(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -355,7 +360,8 @@ enum Answer {
     Wait,
     Busy,
     Refused,
-    Key(String),
+    /// The key, and which model is served: `{ model, context }`.
+    Key(String, Value),
 }
 
 fn pair(url: &str, id: &str) -> Result<Answer, String> {
@@ -364,49 +370,69 @@ fn pair(url: &str, id: &str) -> Result<Answer, String> {
         (202, _) => Ok(Answer::Wait),
         (403, _) => Ok(Answer::Refused),
         (409, _) => Ok(Answer::Busy),
-        (200, body) => match serde_json::from_str::<Value>(&body).ok().and_then(|v| Some(v["key"].as_str()?.to_owned())) {
-            // It goes into a command line for the Keychain.
-            Some(key) if !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_+/=.".contains(&b)) => Ok(Answer::Key(key)),
-            _ => Err("a strange key".into()),
-        },
+        (200, body) => {
+            let body = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            // Both go into command lines.
+            let plain = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_+/=.".contains(&b));
+            let model = body["model"].as_str().filter(|m| plain(m)).unwrap_or(MODEL);
+            let served = json!({ "model": model, "context": body["context"].as_u64() });
+            body["key"].as_str().filter(|k| plain(k)).map(|key| Answer::Key(key.into(), served)).ok_or_else(|| "a strange key".into())
+        }
         (status, _) => Err(format!("HTTP {status}")),
     }
 }
 
 /// The key, the config, then everything README.md does by hand. Every step can be repeated.
-fn set_up(url: &str, key: &str, publish: &impl Fn(View)) -> Vec<(&'static str, Result<(), String>)> {
+fn set_up(url: &str, key: &str, served: &Value, publish: &impl Fn(View)) -> Steps {
     let show = |text: &str| publish(view(State::Loading, "Настраиваю", text, "", "Это займёт около минуты"));
     show("Сохраняю ключ и адрес ПК.");
-    let mut steps = vec![("Связь с ПК", os::store_key(key).and_then(|()| write_config(url)))];
+    let mut steps = vec![("Связь с ПК", os::store_key(key).and_then(|()| write_config(url, served)))];
     if steps[0].1.is_err() {
         return steps;
     }
     let harness = os::harness();
-    // A login shell: a program started from the Finder has a short PATH, without node.
-    let shell = |command: &str| output(std::process::Command::new(os::SHELL).args(["-lc", command]).current_dir(&harness)).map(drop);
-    show("Настраиваю Claude Code.");
-    if shell("command -v node").is_err() {
-        steps.push(("Claude Code", Err("Для Claude Code нужен Node.js 22 или новее: установите его с nodejs.org и нажмите «Повторить».".into())));
-        return steps;
+    steps.extend(claude_code(&harness, &format!("node install.mjs --remote \"{url}\""), show));
+    if os::ASK && steps.iter().all(|(_, r)| r.is_ok()) {
+        let model = served["model"].as_str().unwrap_or(MODEL);
+        let install = format!("LLM_MODEL=\"{model}\" sh client/install-mac.sh \"{url}\"");
+        let ask = output(os::shell(&install).current_dir(&harness)).map(drop).map_err(short("ask не установилась"));
+        steps.push(("Команда ask в Терминале", ask));
     }
-    let short = |what: &'static str| move |e: String| format!("{what}: {}", e.lines().last().unwrap_or_default().chars().take(200).collect::<String>());
-    let qwen = shell(&format!("npm ls -g {QWEN_CODE} >/dev/null 2>&1 || npm i -g {QWEN_CODE}")).map_err(short("Qwen Code не установился"));
-    let hooks = shell(&format!("node install.mjs --remote '{url}'")).map_err(short("Claude Code не настроился"));
-    steps.push(("Claude Code отдаёт задачи Qwen", hooks.and(qwen)));
-    steps.push(("Команда ask в Терминале", shell(&format!("sh client/install-mac.sh '{url}'")).map_err(short("ask не установилась"))));
     steps
 }
 
-fn write_config(url: &str) -> Result<(), String> {
+fn short(what: &'static str) -> impl Fn(String) -> String {
+    move |e| format!("{what}: {}", e.lines().find(|l| l.contains("rror")).or(e.lines().last()).unwrap_or_default().trim().chars().take(200).collect::<String>())
+}
+
+/// The hooks, the skills and Qwen Code. `install` is the command for install.mjs.
+pub fn claude_code(harness: &Path, install: &str, show: impl Fn(&str)) -> Steps {
+    const NAME: &str = "Claude Code отдаёт задачи";
+    let shell = |command: &str| output(os::shell(command).current_dir(harness)).map(drop);
+    show("Настраиваю Claude Code.");
+    if shell("node --version").is_err() {
+        return vec![(NAME, Err("Для Claude Code нужен Node.js 22 или новее: установите его с nodejs.org и нажмите «Повторить».".into()))];
+    }
+    let qwen = shell(&format!("npm ls -g {QWEN_CODE}")).or_else(|_| shell(&format!("npm i -g {QWEN_CODE}"))).map_err(short("Qwen Code не установился"));
+    let hooks = shell(install).map_err(short("Claude Code не настроился"));
+    vec![(NAME, hooks.and(qwen))]
+}
+
+fn write_config(url: &str, served: &Value) -> Result<(), String> {
     let file = home().join("config.json");
     let mut cfg = core::read_json(&file).unwrap_or_else(|_| json!({ "probeTimeoutMs": 1500, "cacheTtlMs": 30000 }));
-    cfg["endpoints"] = json!([{ "name": "desktop", "url": url, "model": "qwen4-35b-a3b", "keyCommand": os::KEY_COMMAND }]);
+    let mut endpoint = json!({ "name": "desktop", "url": url, "model": served["model"].as_str().unwrap_or(MODEL) });
+    if served["context"].is_u64() {
+        endpoint["context"] = served["context"].clone();
+    }
+    endpoint.as_object_mut().unwrap().extend(os::key_source().as_object().cloned().unwrap_or_default());
+    cfg["endpoints"] = json!([endpoint]);
     std::fs::create_dir_all(home()).and_then(|()| std::fs::write(&file, format!("{cfg:#}\n"))).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// What the program printed.
-fn output(command: &mut std::process::Command) -> Result<String, String> {
-    let output = command.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+pub fn output(command: &mut std::process::Command) -> Result<String, String> {
+    let output = win::quiet(command).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

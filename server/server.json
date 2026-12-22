@@ -29,6 +29,18 @@
         "model": "C:\\llm\\models\\qwen4\\mtp-Qwen4-35B-A3B-Q4_0.gguf",
         "nMax": 2
       }
+    },
+    "gemma4": {
+      "bin": "C:\\llm\\bin\\b13001\\llama-server.exe",
+      "model": "C:\\llm\\models\\gemma4\\gemma-4-12B-it-Q4_0.gguf",
+      "mmproj": "C:\\llm\\models\\gemma4\\mmproj-gemma-4-12B-it-Q8_0.gguf",
+      "mmprojOffload": true,
+      "alias": "gemma-4-12b",
+      "slots": 1,
+      "slotCtx": 81920,
+      "reasoningBudget": 24576,
+      "reasoningBudgetMessage": "I have thought long enough and must answer now with what I have.",
+      "cacheRamMiB": 4096
     }
   }
 }

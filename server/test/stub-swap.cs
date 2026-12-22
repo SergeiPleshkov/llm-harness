@@ -35,7 +35,7 @@ static class StubSwap
     static void Handle(HttpListenerContext c, string log)
     {
         string path = c.Request.Url.AbsolutePath;
-        if (c.Request.Headers["Authorization"] != "Bearer e2e-key") { c.Response.StatusCode = 401; c.Response.Close(); return; }
+        if (c.Request.Headers["Authorization"] != "Bearer " + Environment.GetEnvironmentVariable("LLM_API_KEY")) { c.Response.StatusCode = 401; c.Response.Close(); return; }
         if (path == "/api/events")
         {
             c.Response.ContentType = "text/event-stream";
