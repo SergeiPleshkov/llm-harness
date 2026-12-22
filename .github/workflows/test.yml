@@ -1,0 +1,27 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  harness:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm test
+  manager:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Windows PowerShell 5.1, the version the desktop uses
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/core.ps1
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/manager-e2e.ps1

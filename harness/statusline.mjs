@@ -1,7 +1,7 @@
 // Status line: [model] · folder · context use · local Qwen status (backend check cached for 30 s).
 import path from 'node:path';
 import { resolveBackend } from './lib/backend.mjs';
-import { readStdinJson } from './lib/io.mjs';
+import { finish, readStdinJson } from './lib/io.mjs';
 
 const GREEN = '\x1b[32m', GRAY = '\x1b[90m', RESET = '\x1b[0m';
 const d = await readStdinJson();
@@ -20,4 +20,4 @@ const parts = [
   qwen,
 ].filter(Boolean);
 process.stdout.write(parts.join(' · '));
-process.exit(0);
+finish(0);
