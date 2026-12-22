@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { harnessHome, loadConfig, resolveBackend, appendLog } from '../lib/backend.mjs';
-import { readStdinJson } from '../lib/io.mjs';
+import { finish, readStdinJson } from '../lib/io.mjs';
 
 const SHUNT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'shunt', 'shunt.mjs').replace(/\\/g, '/');
 const SKIP_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|svg|pdf|ipynb|zip|gz|tgz|7z|rar|exe|dll|so|dylib|bin|gguf|safetensors|onnx|pt)$/i;
@@ -69,4 +69,4 @@ try {
   const reason = await decide();
   if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
 } catch { /* fail open: let the read through */ }
-process.exit(0);
+finish(0);

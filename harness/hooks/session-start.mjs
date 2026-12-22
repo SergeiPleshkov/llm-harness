@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBackend, loadConfig, appendLog } from '../lib/backend.mjs';
-import { readStdinJson } from '../lib/io.mjs';
+import { finish, readStdinJson } from '../lib/io.mjs';
 
 const POLICY = path.join(path.dirname(fileURLToPath(import.meta.url)), 'delegation-policy.md');
 
@@ -39,4 +39,4 @@ try {
   }
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }));
 } catch { /* never block session start */ }
-process.exit(0);
+finish(0);

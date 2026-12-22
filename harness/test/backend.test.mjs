@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -90,6 +90,22 @@ test('different model served -> nomodel', async () => {
 test('llama-swap with inference paused -> paused; resumed -> ok', async () => {
   assert.equal((await probeEndpoint(ep(await llamaLike({ paused: true })))).reason, 'paused');
   assert.equal((await probeEndpoint(ep(await llamaLike({ paused: false })))).reason, 'ok');
+});
+
+test('the command line ends cleanly after reading the pause state', async () => {
+  const h = path.join(home, 'cli');
+  fs.mkdirSync(h);
+  for (const [paused, code, text] of [[false, 0, /: ok/], [true, 1, /paused/]]) {
+    fs.writeFileSync(path.join(h, 'config.json'), JSON.stringify({ endpoints: [ep(await llamaLike({ paused }))] }));
+    const c = spawn(process.execPath, [path.join(repoRoot, 'harness/lib/backend.mjs'), '--fresh'], { env: { ...process.env, LLM_HARNESS_HOME: h } });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.stderr.on('data', (d) => { err += d; });
+    const actual = await new Promise((r) => c.on('close', r));
+    assert.equal(actual, code, err);
+    assert.match(out, text);
+    assert.equal(err, '');
+  }
 });
 
 test('missing key file -> nokey', async () => {

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { isMain } from './io.mjs';
+import { finish, isMain } from './io.mjs';
 
 const DEFAULTS = { probeTimeoutMs: 1500, cacheTtlMs: 30000 };
 
@@ -140,5 +140,5 @@ if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const b = await resolveBackend({ useCache: !args.includes('--fresh') });
   console.log(args.includes('--json') ? JSON.stringify(b, null, 2) : describe(b));
-  process.exit(b.ok ? 0 : 1);
+  finish(b.ok ? 0 : 1);
 }

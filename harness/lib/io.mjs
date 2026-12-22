@@ -20,3 +20,11 @@ export function readStdinJson(timeoutMs = 1000) {
     process.stdin.on('end', () => { clearTimeout(timer); resolve(parse(data)); });
   });
 }
+
+// Ends the process without process.exit(): on Windows that aborts node (UV_HANDLE_CLOSING) while a cancelled fetch is
+// still closing its socket. The timer only fires if something else keeps the process alive.
+export function finish(code) {
+  process.exitCode = code;
+  process.stdin.unref?.();
+  setTimeout(() => process.exit(code), 1000).unref();
+}
