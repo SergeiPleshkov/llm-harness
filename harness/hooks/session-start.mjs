@@ -35,7 +35,9 @@ try {
     context = `The local model (${url ? where(url) : 'not configured'}) is ${b.reason === 'paused'
       ? 'paused to keep the GPU free, most likely for a game'
       : `not reachable right now (${b.reason})`}. `
-      + 'Do the work yourself; qexec would fall back to Claude Sonnet, so use it only if the user asks.';
+      + (b.reason === 'paused'
+        ? 'qexec tasks wait and start by themselves after the game: delegate only work whose result can wait, and say that it is queued. Do everything else yourself.'
+        : 'Do the work yourself; qexec would fall back to Claude Sonnet, so use it only if the user asks.');
   }
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }));
 } catch { /* never block session start */ }

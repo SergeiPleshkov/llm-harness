@@ -11,7 +11,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qexec-test-'));
 process.env.LLM_HARNESS_HOME = path.join(tmp, 'home');
 process.env.QEXEC_FAKE_EXECUTOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-executor.mjs');
 const { parsePlan, slugify } = await import('../qexec/plan.mjs');
-const { run, discard } = await import('../qexec/qexec.mjs');
+const { run, discard, resume, list } = await import('../qexec/qexec.mjs');
 
 const servers = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -43,11 +43,18 @@ const planFile = path.join(tmp, 'plan.md');
 fs.writeFileSync(planFile, PLAN);
 
 // backend config: a fake llama-server (up) or a closed port (down)
+let offline = false; // the fake server drops connections, like a laptop without network
+let paused = false; // what the fake server reports, like llama-swap during a game
 async function setBackend(up) {
   let url;
   if (up) {
     const s = http.createServer((req, res) => {
+      if (offline) return req.socket.destroy();
       if (req.url === '/health') { res.writeHead(200); return res.end('{}'); }
+      if (req.url === '/api/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        return res.write(`data:${JSON.stringify({ type: 'pauseChanged', data: JSON.stringify({ paused, models: {} }) })}\n\n`);
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b' }] }));
     });
@@ -62,7 +69,7 @@ async function setBackend(up) {
   }
   const home = process.env.LLM_HARNESS_HOME;
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b' }], cacheTtlMs: 0 }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b' }], cacheTtlMs: 0, qexec: { pausePollMs: 50, watchMs: 50 } }));
 }
 
 test('parsePlan extracts title and verify command', () => {
@@ -154,4 +161,85 @@ test('dirty main tree is reported; discard removes worktree and branch', async (
   discard(report.id);
   assert.equal(fs.existsSync(report.worktree), false);
   assert.equal(git(repo, 'branch', '--list', report.branch), '');
+});
+
+const until = async (test) => { for (let i = 0; i < 200; i++) { if (test()) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('timed out'); };
+
+test('a game is running: the run waits in the queue and starts by itself, without claude', async () => {
+  await setBackend(true);
+  process.env.QEXEC_FAKE_MODE = 'ok';
+  paused = true;
+  const running = run(planFile, { repo: makeRepo('repo-wait') });
+  await until(() => /queued/.test(list()));
+  await new Promise((r) => setTimeout(r, 200));
+  offline = true; // a short network loss in the queue is not a reason to go to claude
+  await new Promise((r) => setTimeout(r, 120));
+  offline = false;
+  paused = false;
+  const { report, md } = await running;
+  assert.equal(report.executor.name, 'qwen');
+  assert.equal(report.fallbackReason, null);
+  assert.equal(report.verify.passed, true);
+  assert.ok(report.waitedMs >= 200);
+  assert.match(md, /waited .* while the model was paused/);
+});
+
+test('a game interrupts a run: it starts over from a clean worktree', async () => {
+  await setBackend(true);
+  process.env.QEXEC_FAKE_MODE = 'slow-once';
+  process.env.QEXEC_FAKE_MARK = path.join(tmp, 'mark');
+  const running = run(planFile, { repo: makeRepo('repo-interrupted') });
+  await until(() => fs.existsSync(process.env.QEXEC_FAKE_MARK));
+  paused = true;
+  await until(() => /queued/.test(list()));
+  paused = false;
+  const { report } = await running;
+  assert.equal(report.executor.name, 'qwen');
+  assert.equal(report.restarts, 1);
+  assert.equal(report.verify.passed, true);
+  assert.equal(report.changes.files, 1, 'partial.txt of the first attempt is gone');
+});
+
+test('local runs go one at a time; a lock of a dead process is ignored', async () => {
+  await setBackend(true);
+  process.env.QEXEC_FAKE_MODE = 'ok';
+  const lock = path.join(process.env.LLM_HARNESS_HOME, 'qexec.lock');
+  fs.writeFileSync(lock, String(process.pid));
+  let finished = false;
+  const running = run(planFile, { repo: makeRepo('repo-turn') }).then((r) => { finished = true; return r; });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(finished, false);
+  fs.writeFileSync(lock, '999999999');
+  assert.equal((await running).report.verify.passed, true);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('resume starts an interrupted run again and refuses a finished one', async () => {
+  await setBackend(true);
+  process.env.QEXEC_FAKE_MODE = 'ok';
+  const repo = makeRepo('repo-resume');
+  const { report } = await run(planFile, { repo });
+  await assert.rejects(resume(report.id), /has finished/);
+  const dir = path.join(process.env.LLM_HARNESS_HOME, 'runs', report.id);
+  fs.rmSync(path.join(dir, 'report.json'));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ state: 'running', pid: 999999999 }));
+  assert.match(list(), new RegExp(`${report.id}  interrupted`));
+  const again = await resume(report.id);
+  assert.notEqual(again.report.id, report.id);
+  assert.equal(again.report.verify.passed, true);
+  assert.equal(git(repo, 'branch', '--list', report.branch), '');
+});
+
+test('discard drops an interrupted run', async () => {
+  await setBackend(true);
+  process.env.QEXEC_FAKE_MODE = 'ok';
+  const repo = makeRepo('repo-drop');
+  const { report } = await run(planFile, { repo });
+  const dir = path.join(process.env.LLM_HARNESS_HOME, 'runs', report.id);
+  fs.rmSync(path.join(dir, 'report.json'));
+  assert.throws(() => discard(report.id), /still active/);
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ state: 'queued', pid: 999999999 }));
+  discard(report.id);
+  assert.equal(fs.existsSync(report.worktree), false);
+  assert.equal(git(repo, 'branch', '--list', 'qexec/*'), '');
 });
