@@ -84,8 +84,8 @@ pub fn set_at_login(on: bool) {
 
 // --- notifications --------------------------------------------------------------------------------------------------
 
-/// macOS refused to register this program, so notifications go through osascript.
-static REFUSED: AtomicBool = AtomicBool::new(false);
+/// macOS has not registered this program (yet, or refused to), so notifications go through osascript.
+static UNREGISTERED: AtomicBool = AtomicBool::new(true);
 
 fn in_application() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
@@ -94,21 +94,21 @@ fn in_application() -> bool {
 /// The first time macOS asks the user.
 pub fn allow_notifications() {
     if !in_application() {
-        return REFUSED.store(true, Ordering::Relaxed);
+        return;
     }
     let done = RcBlock::new(|granted: Bool, error: *mut NSError| {
         // SAFETY: null or an error that lives until this block returns.
         let reason = unsafe { error.as_ref() }.map(|e| format!(", {}", e.localizedDescription())).unwrap_or_default();
         crate::client::log(&format!("notifications: allowed {}{reason}", granted.as_bool()));
-        // Without an error it was the user who said no.
-        REFUSED.store(!error.is_null(), Ordering::Relaxed);
+        // Without an error the user has answered, and a no is kept.
+        UNREGISTERED.store(!error.is_null(), Ordering::Relaxed);
     });
     let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
     UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(options, &done);
 }
 
 pub fn notify(title: &str, body: &str) {
-    if REFUSED.load(Ordering::Relaxed) {
+    if UNREGISTERED.load(Ordering::Relaxed) {
         let script = ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run"];
         let _ = Command::new("/usr/bin/osascript").args(script).args([title, body]).status();
         return;

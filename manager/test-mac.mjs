@@ -98,5 +98,6 @@ try {
   shot('6-notification');
   const ps = execFileSync('sh', ['-c', 'ps -o rss=,time= -p $(pgrep -x llm-manager)'], { encoding: 'utf8' }).trim();
   console.log(`     memory (KB) and CPU time: ${ps}`);
-  console.log(`     ${fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').trim()}`);
+  const log = path.join(home, 'logs/manager.log');
+  console.log(`     ${fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim() : 'nobody has answered whether notifications are allowed'}`);
 } catch (e) { console.error(e.message); process.exitCode = 1; }
