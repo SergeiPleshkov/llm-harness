@@ -1,0 +1,86 @@
+# Changelog
+
+Versions are those of LLM Manager (`manager/Cargo.toml`); a new one makes a [release](https://github.com/SergeiPleshkov/llm-harness/releases).
+Changes to the rest of the repository are listed under the version they came with. New entries go under "Unreleased", and
+the section gets its number and date together with the version.
+
+## Unreleased
+
+- This changelog. The notes of a release are taken from it, and the tests fail for a version that is not in it.
+- README: the client for Windows, where its key is, the place of the MTP file, who needs the firewall rule.
+
+## 1.2.1 - 2026-12-22
+
+- Client for Windows: the `ask` command in PowerShell and cmd, notifications about finished tasks.
+- `ask` uses the endpoint in `~/.llm-harness/config.json` when there is no `client.json`.
+- Mac: the window appears where it was left at once, without a flash in the centre of the screen.
+
+## 1.2.0 - 2026-12-22
+
+- Windows: the first start asks whether the computer is a server or a client. For a server it asks for the model (Qwen4 35B
+  or Gemma 4 12B), downloads everything, checks SHA-256 and sets it up. The download stops during games.
+- Client for Windows, connected like the one on a Mac.
+- `install.ps1`: one command that installs or updates LLM Manager on Windows.
+
+## 1.1.4 - 2026-12-22
+
+- The window is only as high as what it shows.
+
+## 1.1.3 - 2026-12-22
+
+- Windows: the window opens next to the tray.
+- The PowerShell version of LLM Manager is removed.
+
+## 1.1.2 - 2026-12-22
+
+- Mac: there is only one window; a click on the icon opens it and puts it away. Command-W and Esc work with every keyboard
+  layout.
+
+## 1.1.1 - 2026-12-22
+
+- Mac: an ordinary window that can be moved, opens where it was left and goes away into the menu bar; the icon is no longer
+  hidden behind the notch.
+- A Steam library is counted once when its path is written in different cases.
+
+## 1.1.0 - 2026-12-22
+
+- LLM Manager for the Mac: shows the state of the desktop in the menu bar, frees its GPU, says when a task is done, and
+  connects a new laptop after a confirmation on the desktop.
+
+## 1.0.0 - 2026-12-22
+
+- LLM Manager is a native program in Rust and Slint instead of a PowerShell script.
+
+## Before the versions
+
+### 2026-12-22
+
+- `gen`: pictures, picture edits, videos and 3D models on the desktop's GPU, with a skill for Claude Code.
+- `qexec` tasks wait while a game runs and start over if a game interrupts them; `qexec.mjs resume`. LLM Manager lists the
+  tasks of both machines.
+- A harder eval suite and the results of Qwen4, Ornith 1.5 and smaller models.
+
+### 2026-12-21
+
+- LLM Manager loads models on request through llama-swap, unloads them when a game starts, and has one button.
+
+### 2026-12-10
+
+- The vision projector runs on the GPU: a screenshot answer takes about 1 s instead of 17-19 s.
+- `llmctl`: the setting `corsOrigin`.
+
+### 2026-12-07
+
+- The first LLM Manager, a dashboard in PowerShell.
+
+### 2026-12-05
+
+- The local model is Qwen4-35B-A3B instead of Qwen3.8-27B; the eval suite.
+
+### 2026-11-11
+
+- `qexec --executor qwen` never falls back to Claude; Agent mode in Continue.
+
+### 2026-11-05
+
+- The first version: `qexec`, `shunt`, `ask`, hooks and skills for Claude Code, llama-server on the desktop, Tailscale.
