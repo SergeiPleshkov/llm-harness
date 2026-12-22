@@ -8,12 +8,12 @@ No model judges another model.
 node eval/run.mjs --validate        # prove every hidden test is correct (reference solutions pass, empty ones fail)
 node eval/run.mjs --list            # list tasks
 
-# llama.cpp server (Qwen3.8)
-node eval/run.mjs --label qwen3.8 --kind llamacpp --base-url http://127.0.0.1:8080 --model qwen3.8-27b --key-file C:\llm\secrets\api-key.txt
-# Ollama (Qwen4)
-node eval/run.mjs --label qwen4 --kind ollama --base-url http://127.0.0.1:11434 --model qwen4:35b-a3b --num-ctx 65536 --unload
+# llama.cpp server, also behind llama-swap (Qwen4)
+node eval/run.mjs --label qwen4 --kind llamacpp --base-url http://127.0.0.1:8080 --model qwen4-35b-a3b --key-file C:\llm\secrets\api-key.txt
+# Ollama (any other model)
+node eval/run.mjs --label other --kind ollama --base-url http://127.0.0.1:11434 --model <name:tag> --num-ctx 65536 --unload
 
-node eval/report.mjs qwen3.8 qwen4 --md eval/results/compare.md
+node eval/report.mjs qwen4 other --md eval/results/compare.md
 ```
 
 Options: `--suites code,reasoning,...`, `--only id1,id2`, `--samples N` (code and reasoning only), `--resume`
@@ -41,6 +41,8 @@ top_k 20, seed = sample index + 1). Results are written to `eval/results/<label>
   isolation). Run them only against models you trust with a throwaway account's rights.
 - A run compares *model + quantization + runtime*, not weights alone: llama.cpp and Ollama differ in kernels,
   context handling and offload. Speeds are only comparable on the same hardware.
+- Qwen4-35B-A3B scores 96% on average, close to the ceiling: a better model needs harder tasks to show it.
+- A game pauses the model: do not start a game during a run.
 - One sample per task is noisy: a 5-point gap between two models is within noise. Use `--samples 3` for
   decisions that matter.
 - `make-images.ps1` regenerates `assets/*.png` (needs Windows System.Drawing); the PNGs are committed.

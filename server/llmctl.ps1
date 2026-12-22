@@ -4,7 +4,7 @@
 #   llmctl.ps1 up     start the server and open it to the laptop over Tailscale (also available in LLM Manager)
 #   llmctl.ps1 down   stop the server and unload Ollama models to free the GPU (also available in LLM Manager)
 #   llmctl.ps1 start [-Mtp] [-LoopbackOnly] | run | stop | restart | status | logs [-Follow]
-#   -Profile NAME picks an entry of "profiles" in server.json (default: its "profile" key), e.g. qwen4 or qwen3.8.
+#   -Profile NAME picks an entry of "profiles" in server.json (default: its "profile" key), e.g. qwen4.
 #   -Pause keeps the window open at the end (for interactive terminal use).
 param(
   [Parameter(Position = 0)][ValidateSet('up', 'down', 'start', 'run', 'stop', 'restart', 'status', 'logs')][string]$Action = 'status',
