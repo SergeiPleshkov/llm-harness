@@ -18,6 +18,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   `--executor qwen` uses only the local model (e.g. for an unattended overnight run with `--timeout-min 480`).
 - **`shunt`**: big reads (files over ~100 KB, many files, long logs, screenshots) go to Qwen, which answers with
   `path:line` citations, so the raw content never fills Claude's context. A Read hook nudges Claude to use it.
+- **`gen`**: pictures, picture edits, short videos and textured 3D models from the same GPU, by a request to Claude Code or
+  from a terminal. Optional, needs about 110 GB for ComfyUI and the models.
 - **Status line**: `[Opus …] · repo · ctx 12% · ● Qwen` shows whether the local model is available.
 - **`ask`**: one-shot questions to the local model from any terminal, falls back to Claude Haiku.
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
@@ -89,11 +91,13 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) |
 | `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
 | `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, creates the desktop and logon shortcuts, sets up `tailscale serve` |
+| `server/media/` | ComfyUI behind llama-swap: `media-server.mjs` holds a request open until the file is ready, `workflows.mjs` has the graphs |
 | `server/mcp/web.mjs` | MCP server for the web chat: `web_search`, `web_fetch` |
 | `server/bench.ps1` | decode, prefill, tool-call and vision checks |
 | `harness/hooks/` | SessionStart (status + delegation policy), PreToolUse(Read) (big files -> shunt) |
-| `harness/qexec/`, `harness/shunt/` | the two delegation tools; `harness/skills/` tells Claude how to use them |
+| `harness/qexec/`, `harness/shunt/`, `harness/gen/` | the delegation tools and the picture, video and 3D generator; `harness/skills/` tells Claude how to use them |
 | `harness/lib/backend.mjs` | finds a healthy endpoint, cached for 30 s |
+| `harness/lib/queue.mjs` | waiting for a game to end, one task at a time, reports to LLM Manager |
 | `client/` | `ask`, the laptop installer for it, the Continue installer |
 | `install.mjs` | installs hooks, status line and skills into `~/.claude` (`--uninstall` reverts) |
 | `tools/llm-discovery.ps1` | read-only survey of a Windows machine before you start |
@@ -143,6 +147,24 @@ test suite.
 
    To run the model without the manager, choose "Выход" in the tray and use
    `powershell -ExecutionPolicy Bypass -File C:\llm\llmctl.ps1 up|down|status|logs`. Nothing watches for games then.
+
+### Optional: pictures, videos and 3D
+
+1. Unpack `ComfyUI_windows_portable_nvidia.7z` from the [ComfyUI releases](https://github.com/Comfy-Org/ComfyUI/releases)
+   (0.49.0 is tested) into `C:\llm\comfy`.
+2. Put the files listed under `FILES` in [workflows.mjs](server/media/workflows.mjs) into
+   `C:\llm\comfy\ComfyUI_windows_portable\ComfyUI\models\<folder>`. All of them are on Hugging Face without a login:
+   Comfy-Org (Z-Image-Turbo, Wan 2.2, Pixal3D, MoGe, BiRefNet, FLUX.2 VAE) and black-forest-labs/FLUX.2-klein-4b-fp8.
+3. Restart LLM Manager. It adds the model `media` to llama-swap when that folder exists.
+
+| Task | Model | License |
+|---|---|---|
+| pictures | Z-Image-Turbo | Apache 2.0 |
+| picture edits | FLUX.2 Klein 4B | Apache 2.0 |
+| videos | Wan 2.2 14B with the 4-step LoRA | Apache 2.0 |
+| 3D | Pixal3D | MIT, its DINOv3 encoder has its own license |
+
+Only these fixed workflows are reachable from the network. ComfyUI itself listens on 127.0.0.1, without custom nodes.
 
 ### 2. Claude Code on the desktop
 
@@ -206,6 +228,8 @@ node client/install-continue.mjs                             # optional: Continu
   `shunt` do not wait: `ask` goes to Claude Haiku, and Claude reads the files itself.
   `node harness/qexec/qexec.mjs list` shows `queued`, `running` and `interrupted` tasks. The waiting is done by the qexec
   process, so closing its session or rebooting interrupts the task: `qexec.mjs resume <id>` starts it again.
+- **`gen`**: ask Claude Code for a picture, a video or a 3D model, or run `node harness/gen/gen.mjs image "a red cube"`
+  (also `edit`, `video`, `3d`).
 - **`ask "question"`**, `cat log | ask "what failed?"`, `ask --image shot.png "what is wrong?"`, `ask --claude …`.
 - **Web chat**: open `http://<desktop-tailscale-ip>:8080/upstream/heavy/` and sign in with any user name and the API
   key as the password. The model can search the web

@@ -76,8 +76,11 @@ async function generate(req, gone, say) {
           const e = (h.status.messages ?? []).find(([type]) => type === 'execution_error')?.[1];
           throw new Error(e ? `${e.node_type}: ${String(e.exception_message).trim()}` : 'ComfyUI reported an error');
         }
-        const files = Object.values(h.outputs?.[node] ?? {}).flat().filter((f) => f?.filename && f.type === 'output')
-          .map((f) => path.join(output, f.subfolder ?? '', f.filename));
+        // most nodes report { filename, subfolder, type }, the 3D ones a path
+        const files = Object.values(h.outputs?.[node] ?? {}).flat()
+          .map((f) => (typeof f === 'string' ? f.replace(/ \[output\]$/, '') : f?.type === 'output' ? path.join(f.subfolder ?? '', f.filename) : ''))
+          .filter(Boolean).map((f) => path.join(output, f))
+          .filter((f, i, all) => all.indexOf(f) === i && f.startsWith(output + path.sep) && fs.statSync(f, { throwIfNoEntry: false })?.isFile());
         if (!files.length) throw new Error('ComfyUI finished without a file');
         id = null;
         return { files: files.map((f) => {
