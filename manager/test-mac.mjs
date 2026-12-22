@@ -114,7 +114,17 @@ try {
   }
   const place = (name) => spawnSync('osascript', ['-e', `tell application "System Events" to tell process "${name}" to get position of menu bar item 1 of menu bar ${name === 'llm-manager' ? 2 : 1}`], { encoding: 'utf8', timeout: 20000 });
   for (const name of ['llm-manager', 'osascript']) { const p = place(name); console.log(`     icon of ${name}: ${p.stdout.trim()} ${p.stderr.trim()}`); }
-  system('click menu bar item 1 of menu bar 2');
+  const click = () => system('click menu bar item 1 of menu bar 2');
+  click();
+  await waitFor('a click on the icon puts the window away', () => windows() === '0', 8);
+  click();
+  await waitFor('the next click opens it', () => windows() === '1', 8);
+  await sleep(1000);
+  system('set frontmost to true');
+  spawnSync('osascript', ['-e', 'tell application "System Events" to keystroke "w" using command down']);
+  await waitFor('Command-W puts the window away', () => windows() === '0', 8);
+  click();
+  await waitFor('there is one window', () => windows() === '1', 8);
   if (!fs.existsSync(path.join(os.homedir(), 'Library/LaunchAgents/io.github.sergeipleshkov.llm-manager.plist'))) throw new Error('no start at login');
   fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
   fs.appendFileSync(path.join(home, 'logs/delegations.jsonl'), '{"title":"Правка парсера логов","verifyPassed":true,"files":4,"added":120,"deleted":35}\n');

@@ -222,6 +222,11 @@ pub fn dress(view: isize, (r, g, b): (u8, u8, u8), _text: (u8, u8, u8)) {
     window.setFrameAutosaveName(name);
 }
 
+/// Does the user work with this window now?
+pub fn in_front(view: isize) -> bool {
+    window_of(view).is_some_and(|w| w.isKeyWindow())
+}
+
 pub fn bring_to_front(view: isize) {
     let (Some(window), Some(mtm)) = (window_of(view), MainThreadMarker::new()) else { return };
     #[allow(deprecated)] // activate() does not take the focus from another application

@@ -21,6 +21,9 @@ pub fn at_login() -> bool {
 pub fn set_at_login(_on: bool) {}
 pub fn refresh_at_login() {}
 pub fn place_icon() {}
+pub fn in_front(_window: isize) -> bool {
+    true
+}
 pub fn log_icon() {}
 pub fn on_reopen(_action: impl Fn() + 'static) {}
 pub fn allow_notifications() {}

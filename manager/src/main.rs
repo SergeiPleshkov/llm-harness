@@ -134,7 +134,7 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
     let icon = MenuBarIcon::new()?;
     icon.set_state_icon(chip(state_color(State::Free)));
     icon.set_hint("LLM Manager".into());
-    icon.on_open(|| with_ui(Ui::open));
+    icon.on_open(|| with_ui(Ui::toggle));
     icon.show()?;
     UI.set(Some(Ui::new(commands, Icon::MenuBar(icon))));
     laptop::allow_notifications();
@@ -165,8 +165,15 @@ impl Ui {
         Self { commands, tray, window: None, view: None, tray_view: None, retry: Timer::default(), asked: None }
     }
 
+    /// A click on the icon in the menu bar: puts the window away, unless another program covers it.
+    #[cfg(not(windows))]
+    fn toggle(&mut self) {
+        if self.window.as_ref().and_then(handle).is_some_and(laptop::in_front) { self.close() } else { self.open() }
+    }
+
     fn close(&mut self) {
-        if self.window.take().is_some() {
+        if let Some(window) = self.window.take() {
+            let _ = window.hide(); // a shown window keeps itself alive
             let _ = self.commands.send(Command::WindowOpen(false));
         }
     }
