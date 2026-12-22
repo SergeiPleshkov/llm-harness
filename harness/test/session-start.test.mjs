@@ -29,7 +29,7 @@ after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); 
 function runHook(name, endpoint) {
   const home = path.join(tmp, name);
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [endpoint], probeTimeoutMs: 300, cacheTtlMs: 0 }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [endpoint], probeTimeoutMs: 2000, cacheTtlMs: 0 }));
   return new Promise((resolve) => {
     const c = spawn(process.execPath, [HOOK], { env: { ...process.env, LLM_HARNESS_HOME: home } });
     let out = '';

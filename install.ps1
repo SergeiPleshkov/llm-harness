@@ -12,7 +12,7 @@
   }
   $server = Join-Path $env:SystemDrive 'llm\llm-manager.exe'
   $client = Join-Path $env:LOCALAPPDATA 'LLM Manager\llm-manager.exe'
-  foreach ($place in @($server, '--root "{0}"' -f (Split-Path $server)), @($client, '--client')) {
+  foreach ($place in @($server, ('--root "{0}"' -f (Split-Path $server))), @($client, '--client')) {
     if (-not (Test-Path $place[0])) { continue }
     Get-Process llm-manager -ErrorAction SilentlyContinue | Where-Object Path -eq $place[0] | ForEach-Object { Stop-Process $_ -Force; $_.WaitForExit() }
     Move-Item $new $place[0] -Force
