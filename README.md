@@ -27,7 +27,7 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   unattended work).
 - **LLM Manager**: a tray program on the desktop. Models load on request and unload after 5 idle minutes. When a game
   starts, the model is unloaded at once and requests are refused until 2 minutes after the game closes. One button frees
-  the GPU for anything else.
+  the GPU for anything else. The window lists the `qexec` tasks of both machines.
 
 ## How it works
 
@@ -83,6 +83,7 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `server/llm-manager.ps1` | tray program: owns llama-swap, watches for games, shows the window |
 | `server/manager-core.ps1` | shared rules: llama-server command line, llama-swap config, game detection, modes |
 | `server/native.cs` | Windows calls: process list, full-screen check, job object, NVML, llama-swap events |
+| `server/task-inbox.cs` | receives the state of `qexec` tasks for the list in the window |
 | `server/llm-manager.xaml` | window layout |
 | `server/llm-manager.vbs` | launches the manager without showing a PowerShell console |
 | `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) |
@@ -232,6 +233,8 @@ node client/install-continue.mjs                             # optional: Continu
   Models, logs, metrics and the web chat need the key. `/health` and llama-swap's own page `/ui/` open without it, so
   share the tailnet only with devices you trust. `llmctl.ps1`, the way without the manager, also listens on the
   Tailscale address; the firewall rule limits that to the Tailscale interface and range.
+- LLM Manager takes the state of `qexec` tasks (title and state, nothing else) on the next port, 8081, in the same way:
+  127.0.0.1 plus `tailscale serve`, and only with the key.
 - `web_fetch` refuses localhost, private, link-local and Tailscale addresses, also after redirects and at connect
   time, so the model cannot reach services on your machines through it.
 - **The executors are not sandboxed.** Qwen Code runs with `--approval-mode yolo` and the Sonnet fallback may use

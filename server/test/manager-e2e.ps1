@@ -7,7 +7,7 @@ $server = Split-Path $PSScriptRoot
 $root = Join-Path $env:TEMP "llm-e2e-$PID"
 $game = Join-Path $root 'Steam\steamapps\common\Test Game\game.exe'
 New-Item -ItemType Directory -Force $root, (Split-Path $game), (Join-Path $root 'run') | Out-Null
-foreach ($f in 'llm-manager.ps1', 'manager-core.ps1', 'native.cs', 'llm-manager.xaml') { Copy-Item (Join-Path $server $f) $root }
+foreach ($f in 'llm-manager.ps1', 'manager-core.ps1', 'native.cs', 'task-inbox.cs', 'llm-manager.xaml') { Copy-Item (Join-Path $server $f) $root }
 Add-Type -Path (Join-Path $PSScriptRoot 'stub-swap.cs') -OutputAssembly (Join-Path $root 'stub.exe') -OutputType ConsoleApplication
 Copy-Item (Join-Path $env:SystemRoot 'System32\PING.EXE') $game
 "`"appid`" `"1`" `"name`" `"Test Game`" `"installdir`" `"Test Game`"" | Set-Content (Join-Path $root 'Steam\steamapps\appmanifest_1.acf')
@@ -29,6 +29,14 @@ function Wait-For([string]$What, [scriptblock]$Test, [int]$Seconds = 20) {
   throw "timed out: $What"
 }
 function Get-Calls { if (Test-Path $calls) { (Get-Content $calls) -join ' ' } }
+function Send-Task([string]$Json) {
+  Invoke-WebRequest 'http://127.0.0.1:18081/tasks' -Method Post -Body $Json -Headers @{ Authorization = 'Bearer e2e-key' } -UseBasicParsing -TimeoutSec 5 | Out-Null
+}
+function Get-WindowText {
+  $a = [Windows.Automation.AutomationElement]
+  $w = $a::FromHandle((Get-Process -Id $manager.Id).MainWindowHandle)
+  ($w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '|'
+}
 function Start-Manager([string]$Extra) {
   Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$root\llm-manager.ps1`" $Extra" -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $root 'manager.err')
 }
@@ -42,9 +50,17 @@ try {
   Wait-For 'llama-swap starts and is resumed' { (Get-Calls) -eq 'start resume' } 60
   Wait-For 'the window opens' { $manager.Refresh(); (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' }
 
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  Send-Task '{"id":"1","title":"First task","state":"running"}'
+  Send-Task '{"id":"2","title":"Second task","state":"queued"}'
+  Wait-For 'the window lists the tasks' { $t = Get-WindowText; $t -match 'First task' -and $t -match 'Second task' }
+
   $player = Start-Process $game '-n 600 127.0.0.1' -PassThru -WindowStyle Hidden
   Wait-For 'a game pauses the models' { (Get-Calls) -eq 'start resume pause' } 5
   Stop-Process -Id $player.Id -Force
+  Send-Task '{"id":"1","state":"done"}'
+  Send-Task '{"id":"2","state":"done"}'
+  Wait-For 'finished tasks leave the list' { (Get-WindowText) -notmatch 'task' }
   Wait-For 'the models return after the game' { (Get-Calls) -eq 'start resume pause resume' }
 
   Stop-Process -Id $manager.Id -Force

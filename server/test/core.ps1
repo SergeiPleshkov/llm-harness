@@ -65,6 +65,39 @@ Update-Mode $m $null $t.AddSeconds(200) 120; Update-Mode $m $null $t.AddSeconds(
 $m.Manual = $true; Update-Mode $m $game $t 120; Update-Mode $m $null $t 120; Update-Mode $m $null $t.AddSeconds(120) 120
 Check 'a manual pause outlives a game' (Test-ModelsAllowed $m) 'False'
 
+$tasks = [ordered]@{}
+function Rows($allowed, $now) { (@(Get-TaskRows $tasks $allowed $now) | ForEach-Object { "$($_.Name): $($_.Status)" }) -join ', ' }
+Update-Task $tasks '{"id":"b","title":"B","state":"queued"}' $t
+Update-Task $tasks '{"id":"a","title":"A","state":"running"}' $t
+Update-Task $tasks '{"id":"c","title":"C","state":"queued"}' $t
+Check 'tasks: the running one first' (Rows $true $t.AddSeconds(5)) 'A: идёт 5 с, B: следующая, C: в очереди'
+Update-Task $tasks '{"id":"a","title":"A","state":"running"}' $t.AddSeconds(50)
+Check 'tasks: news do not reset the time' (Rows $true $t.AddSeconds(185)) 'A: идёт 3 мин, B: следующая, C: в очереди'
+Update-Task $tasks '{"id":"a","title":"A","state":"restart"}' $t.AddSeconds(50)
+Check 'tasks: during a game' (Rows $false $t.AddSeconds(50)) 'B: в очереди, A: начнётся заново, C: в очереди'
+Remove-SilentTasks $tasks $t.AddSeconds(70)
+Check 'tasks: silent ones disappear' (Rows $false $t.AddSeconds(70)) 'A: начнётся заново'
+Update-Task $tasks '{"id":"a","state":"done"}' $t.AddSeconds(70)
+foreach ($bad in 'not json', '{}', '[]', '{"id":"x","state":"other"}') { Update-Task $tasks $bad $t }
+Check 'tasks: done and broken posts' $tasks.Count 0
+
+Add-Type -Path (Join-Path $server 'task-inbox.cs')
+$inbox = New-Object LlmManager.TaskInbox(18091, 'k')
+function Post([string]$Auth, [string]$Path, [string]$Body) {
+  $r = [Net.WebRequest]::Create("http://127.0.0.1:18091$Path")
+  $r.Method = 'POST'; $r.Proxy = $null; $r.Timeout = 5000; $r.Headers['Authorization'] = $Auth
+  $bytes = [Text.Encoding]::UTF8.GetBytes($Body); $r.ContentLength = $bytes.Length
+  try { $s = $r.GetRequestStream(); $s.Write($bytes, 0, $bytes.Length); $s.Close(); $a = $r.GetResponse(); [int]$a.StatusCode; $a.Close() }
+  catch { $e = $_.Exception; while ($e -and -not $e.Response) { $e = $e.InnerException }; [int]$e.Response.StatusCode }
+}
+Check 'inbox: accepts a post' (Post 'Bearer k' '/tasks' '{"title":"Правка"}') 204
+Check 'inbox: wrong key' (Post 'Bearer x' '/tasks' '{}') 401
+Check 'inbox: other path' (Post 'Bearer k' '/other' '{}') 400
+Check 'inbox: too large' (Post 'Bearer k' '/tasks' ('x' * 5000)) 400
+$post = $null; [void]$inbox.Posts.TryDequeue([ref]$post)
+Check 'inbox: text arrives intact, nothing else does' "$post $($inbox.Posts.Count)" '{"title":"Правка"} 0'
+$inbox.Stop()
+
 foreach ($f in Get-ChildItem $server -Filter *.ps1) {
   $errors = $null
   [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)

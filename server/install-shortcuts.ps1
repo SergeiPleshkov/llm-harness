@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force $iconDir | Out-Null
 
 # Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, so deploy the scripts as UTF-8 with BOM.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true
-foreach ($name in 'llmctl.ps1', 'manager-core.ps1', 'llm-manager.ps1', 'native.cs') {
+foreach ($name in 'llmctl.ps1', 'manager-core.ps1', 'llm-manager.ps1', 'native.cs', 'task-inbox.cs') {
   [IO.File]::WriteAllText((Join-Path $Root $name), [IO.File]::ReadAllText((Join-Path $src $name), [Text.Encoding]::UTF8), $utf8Bom)
 }
 $configPath = Join-Path $Root 'server.json'
@@ -72,8 +72,10 @@ New-ManagerShortcut (Join-Path ([Environment]::GetFolderPath('Startup')) 'LLM Ma
 $port = (Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).port
 $tailscale = 'C:\Program Files\Tailscale\tailscale.exe'
 if (Test-Path $tailscale) {
-  & $tailscale serve --bg --tcp $port "tcp://127.0.0.1:$port"
-  if ($LASTEXITCODE -ne 0) { Write-Warning 'tailscale serve failed: the laptop cannot reach the models' }
+  foreach ($p in $port, ($port + 1)) {   # the models and the task list
+    & $tailscale serve --bg --tcp $p "tcp://127.0.0.1:$p"
+    if ($LASTEXITCODE -ne 0) { Write-Warning "tailscale serve failed: the laptop cannot reach port $p" }
+  }
 }
 if (-not (Test-Path (Join-Path $Root 'bin\llama-swap\llama-swap.exe'))) {
   Write-Warning "llama-swap is missing: unpack the Windows build of https://github.com/mostlygeek/llama-swap/releases into $Root\bin\llama-swap"

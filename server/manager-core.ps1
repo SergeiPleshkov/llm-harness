@@ -99,6 +99,47 @@ function New-SwapConfig($cfg, [string]$Root, [string]$McpConfigPath) {
   return $swap
 }
 
+# --- tasks of qexec --------------------------------------------------------------------------------------------------
+
+$script:TaskSilence = 60   # seconds without news after which a task is gone: its qexec was killed or the laptop went away
+
+# $Tasks: ordered id -> task. One post: { id, title, state }, state = queued | running | restart (a game interrupted it) | done.
+function Update-Task($Tasks, [string]$Json, [datetime]$Now) {
+  try { $p = $Json | ConvertFrom-Json } catch { return }
+  $id = [string]$p.id
+  if (-not $id) { return }
+  if ($p.state -eq 'done') { $Tasks.Remove($id); return }
+  if ($p.state -notin 'queued', 'running', 'restart') { return }
+  $t = $Tasks[$id]
+  if (-not $t) {
+    if ($Tasks.Count -ge 50) { return }
+    $title = [string]$p.title
+    $t = [pscustomobject]@{ Title = $title.Substring(0, [Math]::Min(120, $title.Length)); State = ''; Since = $Now; Seen = $Now }
+    $Tasks[$id] = $t
+  }
+  if ($t.State -ne $p.state) { $t.State = [string]$p.state; $t.Since = $Now }
+  $t.Seen = $Now
+}
+
+function Remove-SilentTasks($Tasks, [datetime]$Now) {
+  foreach ($id in @($Tasks.Keys)) { if (($Now - $Tasks[$id].Seen).TotalSeconds -gt $script:TaskSilence) { $Tasks.Remove($id) } }
+}
+
+# Rows for the window: running tasks first, then the waiting ones in the order they came.
+function Get-TaskRows($Tasks, [bool]$Allowed, [datetime]$Now) {
+  $next = $Allowed
+  foreach ($t in @($Tasks.Values | Where-Object { $_.State -eq 'running' }) + @($Tasks.Values | Where-Object { $_.State -ne 'running' })) {
+    if (-not $t) { continue }
+    $status = 'в очереди'
+    if ($t.State -eq 'running') {
+      $s = ($Now - $t.Since).TotalSeconds
+      $status = if ($s -lt 60) { 'идёт {0:N0} с' -f $s } else { 'идёт {0} мин' -f [Math]::Floor($s / 60) }
+    } elseif ($next) { $status = 'следующая'; $next = $false }
+    elseif ($t.State -eq 'restart') { $status = 'начнётся заново' }
+    [pscustomobject]@{ Name = $t.Title; Status = $status }
+  }
+}
+
 # --- games -----------------------------------------------------------------------------------------------------------
 
 # Things Steam installs next to games: SteamVR, Steamworks Shared, Wallpaper Engine, Lossless Scaling.

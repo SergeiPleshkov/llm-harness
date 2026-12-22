@@ -14,6 +14,7 @@ if (-not $created) { [void]$showSignal.Set(); exit }   # already running: ask th
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 Add-Type -Path (Join-Path $Root 'native.cs')
+Add-Type -Path (Join-Path $Root 'task-inbox.cs')
 . (Join-Path $Root 'manager-core.ps1')
 
 $SUSPECT_LOAD = 30         # percent of the 3D engine that makes a full-screen program a game
@@ -41,6 +42,8 @@ $script:request = $null          # { Action; Task } in progress
 $script:fault = ''
 $script:models = @()
 $script:inflight = [ordered]@{}
+$script:inbox = $null           # LlmManager.TaskInbox
+$script:tasks = [ordered]@{}     # tasks of qexec, see Update-Task
 $script:speed = 0.0
 $script:speedTask = $null
 $script:memory = $null           # LlmManager.VideoMemory, only while the window shows it
@@ -196,6 +199,20 @@ function Read-SwapEvents {
   }
 }
 
+# The list is a convenience: without it models and games work as usual, so a failure is only logged.
+function Start-Inbox {
+  $port = [int]$settings.port + 1
+  try { $script:inbox = New-Object LlmManager.TaskInbox($port, (Get-Content $settings.apiKeyFile -TotalCount 1).Trim()) }
+  catch { Write-Event "no task list, port ${port}: $($_.Exception.Message)" }
+}
+
+function Read-Tasks {
+  if (-not $script:inbox) { return }
+  $post = $null
+  while ($script:inbox.Posts.TryDequeue([ref]$post)) { Update-Task $script:tasks $post (Get-Date) }
+  Remove-SilentTasks $script:tasks (Get-Date)
+}
+
 # --- actions ---------------------------------------------------------------------------------------------------------
 
 function Invoke-MainButton {
@@ -229,7 +246,7 @@ function Add-NotGameMark {
 
 function Get-View {
   $m = $script:mode
-  if ($m.Name -eq 'game') { return @{ State = 'game'; Color = '#A78BFA'; Title = "Игра: $($m.Game.Name)"; Text = "Модели выгружены.`nВернутся сами после выхода из игры."; Button = ''; Note = 'Делать ничего не нужно' } }
+  if ($m.Name -eq 'game') { return @{ State = 'game'; Color = '#A78BFA'; Title = "Игра: $($m.Game.Name)"; Text = "Модели выгружены.`n$(if ($script:tasks.Count) { 'Очередь продолжится' } else { 'Вернутся сами' }) после выхода из игры."; Button = ''; Note = 'Делать ничего не нужно' } }
   if ($m.Manual) { return @{ State = 'manual'; Color = '#F59E0B'; Title = 'Пауза'; Text = "Видеокарта свободна.`nМодели не запустятся, пока вы их не вернёте."; Button = 'Вернуть модели'; Note = '' } }
   if ($m.Name -eq 'cooldown') { return @{ State = 'cooldown'; Color = '#A78BFA'; Title = 'Игра закрыта'; Text = "Модели вернутся через $([Math]::Max(1, [int]($m.Until - (Get-Date)).TotalSeconds)) с,`nесли игра не запустится снова."; Button = ''; Note = '' } }
   if ($script:fault) { return @{ State = 'fault'; Color = '#EF4444'; Title = 'Ошибка'; Text = $script:fault; Button = 'Повторить'; Note = '' } }
@@ -270,10 +287,12 @@ function Update-View {
   $ui.ActionButton.Content = $v.Button
   $ui.ActionButton.Background = if ($v.State -eq 'manual') { '#159447' } else { '#2563A8' }
   $ui.NoteText.Text = $v.Note
-  $rows = @()
-  if ($v.State -eq 'ready') {
+  $allowed = Test-ModelsAllowed $script:mode
+  $rows = @(Get-TaskRows $script:tasks $allowed (Get-Date))
+  if ($v.State -eq 'ready' -and -not $rows.Count) {
     foreach ($since in $script:inflight.Values) { $rows += [pscustomobject]@{ Name = 'Запрос'; Status = 'идёт {0:N0} с' -f ((Get-Date) - $since).TotalSeconds } }
   }
+  $ui.TaskHeader.Text = if ($allowed) { 'Задачи' } else { 'Ждут' }
   $ui.TaskHeader.Visibility = if ($rows.Count) { 'Visible' } else { 'Collapsed' }
   $ui.TaskList.ItemsSource = $rows
 }
@@ -323,7 +342,7 @@ function Invoke-Tick {
     Stop-Swap
     Set-Fault "Сторож остановил модели из-за ошибки: $($_.Exception.Message)"
   }
-  try { Read-SwapEvents; Update-Memory; Update-View } catch { Write-Event "view: $($_.Exception.Message)" }
+  try { Read-SwapEvents; Read-Tasks; Update-Memory; Update-View } catch { Write-Event "view: $($_.Exception.Message)" }
 }
 
 # --- tray ------------------------------------------------------------------------------------------------------------
@@ -369,6 +388,7 @@ $timer.Add_Tick({ Invoke-Tick })
 try {
   Read-GameFolders
   Write-Event "started, $($script:folders.Count) game folders"
+  Start-Inbox
   Invoke-Tick
   $timer.Start()
   if (-not $Tray) { Show-Window }
@@ -376,6 +396,7 @@ try {
 } finally {
   $timer.Stop()
   Stop-Swap
+  if ($script:inbox) { $script:inbox.Stop() }
   if ($script:memory) { $script:memory.Dispose() }
   $trayIcon.Dispose()
   Write-Event 'closed'
