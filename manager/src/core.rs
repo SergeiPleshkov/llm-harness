@@ -283,8 +283,9 @@ pub fn steam_games(steam: &Path) -> Vec<GameFolder> {
     let mut libraries = vec![steam.to_path_buf()];
     let index = std::fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
     libraries.extend(vdf_values(&index, "path").into_iter().map(Into::into));
-    libraries.sort();
-    libraries.dedup();
+    // The registry and Steam's own list write the same folder in different case.
+    libraries.sort_by_key(|l| l.display().to_string().to_lowercase());
+    libraries.dedup_by_key(|l| l.display().to_string().to_lowercase());
     let mut games = Vec::new();
     for library in libraries {
         let apps = library.join("steamapps");
@@ -522,8 +523,9 @@ mod tests {
         let (steam, second) = (root.join("Steam"), root.join("Games"));
         std::fs::create_dir_all(steam.join("steamapps")).unwrap();
         std::fs::create_dir_all(second.join("steamapps")).unwrap();
+        let same = steam.display().to_string().replace('\\', "\\\\").replace("Steam", "steam");
         let path = second.display().to_string().replace('\\', "\\\\");
-        std::fs::write(steam.join("steamapps/libraryfolders.vdf"), format!("\"libraryfolders\"\n{{ \"0\" {{ \"path\" \"{path}\" }} }}")).unwrap();
+        std::fs::write(steam.join("steamapps/libraryfolders.vdf"), format!("\"libraryfolders\"\n{{ \"0\" {{ \"path\" \"{same}\" }} \"1\" {{ \"path\" \"{path}\" }} }}")).unwrap();
         let manifest = |lib: &Path, id: &str, name: &str| {
             let text = format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{id}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"dir {id}\"\n}}");
             std::fs::write(lib.join(format!("steamapps/appmanifest_{id}.acf")), text).unwrap();
