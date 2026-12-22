@@ -186,7 +186,8 @@ Update later with `git pull`: hooks and skills point into the repo.
   shunt answers end with `[shunt read: qwen4-35b-a3b, …]`; `ask` prints `[ask: local model unavailable …]` when it
   falls back. Logs are in `~/.llm-harness/logs/` (`delegations.jsonl`, `shunt.jsonl`, `hooks.jsonl`).
 - **`ask "question"`**, `cat log | ask "what failed?"`, `ask --image shot.png "what is wrong?"`, `ask --claude …`.
-- **Web chat**: open `http://<desktop-tailscale-ip>:8080`, press "Enter API Key" once. The model can search the web
+- **Web chat**: open `http://<desktop-tailscale-ip>:8080/upstream/heavy/` and sign in with any user name and the API
+  key as the password. The model can search the web
   and read pages; calls are logged to `C:\llm\logs\web-mcp.jsonl`.
 - **Editors**: install the Claude Code extension (VS Code or Cursor) and, optionally, Continue. Cursor's own chat
   cannot use the local model: Cursor sends model requests through its servers, which cannot reach Tailscale.
