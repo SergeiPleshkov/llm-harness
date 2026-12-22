@@ -23,6 +23,17 @@ pub fn home() -> PathBuf {
     std::env::var_os("LLM_HARNESS_HOME").map(PathBuf::from).unwrap_or_else(|| user_home().join(".llm-harness"))
 }
 
+/// ~/.llm-harness/logs/manager.log, a few lines per start.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn log(text: &str) {
+    let folder = home().join("logs");
+    let _ = std::fs::create_dir_all(&folder);
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("manager.log")) {
+        let _ = std::io::Write::write_all(&mut file, format!("{seconds} {text}\n").as_bytes());
+    }
+}
+
 fn user_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }

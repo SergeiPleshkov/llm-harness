@@ -19,7 +19,7 @@ let accept = false, pairName = null, paused = false, opened = 0;
 const actions = [];
 const state = () => JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
   button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows: [['Правка парсера логов', 'идёт 3 мин'], ['Тесты для конфигурации', 'следующая']] });
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   let body = '';
   for await (const c of req) body += c;
   const answer = (code, text = '') => { res.writeHead(code); res.end(text); };
@@ -30,6 +30,7 @@ http.createServer(async (req, res) => {
   if (req.url === '/action') { actions.push(body); paused = body === 'pause'; return answer(204); }
   answer(400);
 }).listen(8081, '127.0.0.1');
+server.unref(); // the pictures in the log need time to leave after the last line
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(what, test, seconds = 20) {
@@ -97,5 +98,5 @@ try {
   shot('6-notification');
   const ps = execFileSync('sh', ['-c', 'ps -o rss=,time= -p $(pgrep -x llm-manager)'], { encoding: 'utf8' }).trim();
   console.log(`     memory (KB) and CPU time: ${ps}`);
-  process.exit(0);
-} catch (e) { console.error(e.message); process.exit(1); }
+  console.log(`     ${fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').trim()}`);
+} catch (e) { console.error(e.message); process.exitCode = 1; }

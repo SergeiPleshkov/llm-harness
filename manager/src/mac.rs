@@ -96,7 +96,10 @@ pub fn allow_notifications() {
     if !in_application() {
         return REFUSED.store(true, Ordering::Relaxed);
     }
-    let done = RcBlock::new(|_granted: Bool, error: *mut NSError| {
+    let done = RcBlock::new(|granted: Bool, error: *mut NSError| {
+        // SAFETY: null or an error that lives until this block returns.
+        let reason = unsafe { error.as_ref() }.map(|e| format!(", {}", e.localizedDescription())).unwrap_or_default();
+        crate::client::log(&format!("notifications: allowed {}{reason}", granted.as_bool()));
         // Without an error it was the user who said no.
         REFUSED.store(!error.is_null(), Ordering::Relaxed);
     });
