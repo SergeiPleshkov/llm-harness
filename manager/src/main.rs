@@ -217,7 +217,7 @@ impl Ui {
         }
         #[cfg(windows)]
         // The preferred size in app.slint.
-        if let Some((x, y)) = win::first_place(400.0, 440.0) {
+        if let Some((x, y)) = win::first_place(400.0, window.get_content_height()) {
             window.window().set_position(slint::PhysicalPosition::new(x, y));
         }
         window.show()?;

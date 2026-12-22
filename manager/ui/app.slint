@@ -55,11 +55,14 @@ export component MainWindow inherits Window {
     default-font-family: root.font;
     default-font-size: 14px;
     preferred-width: 400px;
-    preferred-height: 440px;
+    // As high as what it shows. The width is the user's.
+    out property <length> content-height: content.preferred-height;
+    preferred-height: root.content-height;
     min-width: 360px;
-    min-height: 340px;
+    min-height: root.content-height;
+    max-height: root.content-height;
 
-    VerticalLayout {
+    content := VerticalLayout {
         padding: 22px;
         padding-top: 18px;
 
@@ -102,8 +105,9 @@ export component MainWindow inherits Window {
 
         if root.tasks.length > 0: Text { text: root.list-title; color: #91A8C4; font-size: 12px; }
         if root.tasks.length > 0: Rectangle { height: 7px; }
-        ScrollView {
-            vertical-stretch: 1;
+        if root.tasks.length > 0: ScrollView {
+            // Six rows, then it scrolls.
+            height: min(root.tasks.length, 6) * 47px - 7px;
             content-width: self.visible-width;
             VerticalLayout {
                 alignment: start;
@@ -124,10 +128,10 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        Rectangle { height: 14px; }
+        if root.tasks.length > 0: Rectangle { height: 18px; }
 
         if root.button-text == "": Rectangle {
-            height: 48px;
+            height: 22px;
             Text { text: root.note; color: #A9B7CA; }
         }
         if root.button-text != "": BigButton { text: root.button-text; base: root.paused ? #159447 : #2563A8; clicked => { root.button-clicked(); } }

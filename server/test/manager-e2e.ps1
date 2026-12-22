@@ -50,6 +50,11 @@ Add-Type -Namespace E2e -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, int message, IntPtr a, IntPtr b);
 [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
 '@ -ReferencedAssemblies System.Drawing
+function Get-Height {
+  $r = New-Object System.Drawing.Rectangle
+  [void][E2e.Win]::GetWindowRect((Get-Process -Id $manager.Id).MainWindowHandle, [ref]$r)
+  $r.Height - $r.Y
+}
 function Save-Shot([string]$Name) {
   if (-not $Shots) { return }
   Start-Sleep -Milliseconds 1200
@@ -60,7 +65,10 @@ function Save-Shot([string]$Name) {
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $dc = $g.GetHdc(); [void][E2e.Win]::PrintWindow($w, $dc, 2); $g.ReleaseHdc($dc)
   New-Item -ItemType Directory -Force $Shots | Out-Null
-  $bmp.Save((Join-Path (Resolve-Path $Shots) "$Name.png")); $g.Dispose(); $bmp.Dispose()
+  $file = Join-Path (Resolve-Path $Shots) "$Name.png"
+  $bmp.Save($file); $g.Dispose(); $bmp.Dispose()
+  # For a look at them where artifacts cannot be downloaded.
+  if ($env:SHOTS_IN_LOG) { Write-Host "SHOT win-$Name $([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)))" }
 }
 function Push-Button([string]$Name) {
   $a = [Windows.Automation.AutomationElement]
@@ -82,6 +90,7 @@ try {
   Send-Task '{"id":"1","title":"First task","state":"running"}'
   Send-Task '{"id":"2","title":"Second task","state":"queued"}'
   Wait-For 'the window lists the tasks' { $t = Get-WindowText; $t -match 'First task' -and $t -match 'Second task' }
+  $high = Get-Height
   Save-Shot 'ready'
 
   $player = Start-Process $game '-n 600 127.0.0.1' -PassThru -WindowStyle Hidden
@@ -101,6 +110,17 @@ try {
     [void][E2e.Win]::GetWindowRect((Get-Process -Id $manager.Id).MainWindowHandle, [ref]$r)
     ($corner.Right - $r.Width) -eq 5 -and ($corner.Bottom - $r.Height) -eq 5
   } 5
+  $low = Get-Height
+  Write-Host "     height of the window: $high, without tasks $low"
+  if ($low -gt $high - 60) { throw 'the window did not become lower' }
+  Send-Task '{"id":"3","title":"Third task","state":"running"}'
+  Wait-For 'with a task the window grows upwards' {
+    $r = New-Object System.Drawing.Rectangle
+    [void][E2e.Win]::GetWindowRect((Get-Process -Id $manager.Id).MainWindowHandle, [ref]$r)
+    ($r.Height - $r.Y) -gt $low + 30 -and ($corner.Bottom - $r.Height) -eq 5
+  } 5
+  Send-Task '{"id":"3","state":"done"}'
+  Wait-For 'and becomes low again' { (Get-Height) -eq $low } 8
   Push-Button 'Освободить видеокарту'
   Wait-For 'the button pauses the models' { (Get-Calls) -eq 'start resume pause resume pause' } 5
   Wait-For 'the pause is saved' { (Get-Content (Join-Path $root 'run\manager.json') -Raw | ConvertFrom-Json).paused } 5

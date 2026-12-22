@@ -15,10 +15,11 @@ fs.mkdirSync(shots, { recursive: true });
 const status = { Peer: { a: { HostName: 'pc', OS: 'windows', Online: true, TailscaleIPs: ['127.0.0.1'] } } };
 execFileSync('sudo', ['sh', '-c', 'mkdir -p /usr/local/bin && cat > /usr/local/bin/tailscale && chmod 755 /usr/local/bin/tailscale'], { input: `#!/bin/sh\necho '${JSON.stringify(status)}'\n` });
 
+let rows = [['Правка парсера логов', 'идёт 3 мин'], ['Тесты для конфигурации', 'следующая']];
 let accept = false, pairName = null, paused = false, opened = 0;
 const actions = [];
 const state = () => JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
-  button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows: [['Правка парсера логов', 'идёт 3 мин'], ['Тесты для конфигурации', 'следующая']] });
+  button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows });
 const server = http.createServer(async (req, res) => {
   let body = '';
   for await (const c of req) body += c;
@@ -139,6 +140,25 @@ try {
   await sleep(3500);
   shot('6-notification');
   other.kill();
+  // The window is as high as what it shows, and its upper edge stays where it is.
+  const frame = () => system('get {position, size} of window 1').split(', ').map(Number);
+  const [x, y, , high] = frame();
+  const all = rows;
+  rows = [];
+  await waitFor('without tasks the window is lower', () => frame()[3] < high - 60, 8);
+  console.log(`     window: ${[x, y, high]}, without tasks ${frame()}`);
+  shot('7-no-tasks');
+  if (frame()[0] !== x || frame()[1] !== y) throw new Error('the window moved');
+  click();
+  await waitFor('the low window goes away', () => windows() === '0', 8);
+  click();
+  await waitFor('the low window opens', () => windows() === '1', 8);
+  await sleep(1000);
+  if (frame()[1] !== y) throw new Error(`the low window opened in another place: ${frame()}`);
+  rows = [...all, ...all, ...all, ...all];
+  await waitFor('with many tasks it is higher', () => frame()[3] > high + 60, 8);
+  if (frame()[1] !== y) throw new Error(`the window moved: ${frame()}`);
+  shot('8-many-tasks');
   const before = opened;
   await waitFor('the state is read on after a notification', () => opened > before + 1, 8);
   const ps = execFileSync('sh', ['-c', 'ps -o rss=,time= -p $(pgrep -x llm-manager)'], { encoding: 'utf8' }).trim();

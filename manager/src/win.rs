@@ -8,6 +8,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -336,6 +337,35 @@ fn by_the_tray(size: impl Fn(f32) -> (i32, i32)) -> Option<(i32, i32)> {
     Some((x.max(work.left), y.max(work.top)))
 }
 
+static WINIT_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// The window changes its height with what it shows. In the lower half of the screen, so next to the tray, it does that
+/// at its upper edge, in the same step as the size, so that it does not jump.
+unsafe extern "system" fn keep_lower_edge(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let winit: WNDPROC = std::mem::transmute(WINIT_PROC.load(Ordering::Relaxed));
+        let result = CallWindowProcW(winit, window, message, w, l);
+        if message != WM_WINDOWPOSCHANGING {
+            return result;
+        }
+        let new = &mut *(l.0 as *mut WINDOWPOS);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut now = RECT::default();
+        if new.flags.contains(SWP_NOMOVE)
+            && !new.flags.contains(SWP_NOSIZE)
+            && !IsIconic(window).as_bool()
+            && GetWindowRect(window, &mut now).is_ok()
+            && now.bottom - now.top != new.cy
+            && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+            && now.top + now.bottom > info.rcWork.top + info.rcWork.bottom
+        {
+            (new.x, new.y) = (now.left, (now.bottom - new.cy).max(info.rcWork.top));
+            new.flags &= !SWP_NOMOVE;
+        }
+        result
+    }
+}
+
 /// The title bar takes the colour of the window, the window goes next to the tray and gets no maximize button.
 pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
     let window = HWND(window as *mut c_void);
@@ -347,6 +377,8 @@ pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
         }
         SetWindowLongW(window, GWL_STYLE, GetWindowLongW(window, GWL_STYLE) & !(WS_MAXIMIZEBOX.0 as i32));
         let _ = SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOMOVE);
+        let winit = SetWindowLongPtrW(window, GWLP_WNDPROC, keep_lower_edge as *const () as isize);
+        WINIT_PROC.store(winit, Ordering::Relaxed);
         // Coming from a monitor with another scale the window changes its size on the way: then once more.
         for _ in 0..2 {
             let mut r = RECT::default();

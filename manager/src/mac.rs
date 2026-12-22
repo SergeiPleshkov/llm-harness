@@ -217,7 +217,14 @@ pub fn dress(view: isize, (r, g, b): (u8, u8, u8), _text: (u8, u8, u8)) {
     }
     // The place where the user left it, on whatever screen.
     let name = ns_string!("LLM Manager");
-    if !window.setFrameUsingName(name) {
+    let height = window.frame().size.height;
+    if window.setFrameUsingName_force(name, true) {
+        // It was higher or lower then: only its upper edge stays.
+        let mut frame = window.frame();
+        frame.origin.y += frame.size.height - height;
+        frame.size.height = height;
+        window.setFrame_display(frame, true);
+    } else {
         window.center();
     }
     window.setFrameAutosaveName(name);
