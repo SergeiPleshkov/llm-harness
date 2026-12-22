@@ -73,8 +73,17 @@ function Save-Shot([string]$Name) {
   } catch { Write-Host "     no picture: $_" }
 }
 function Push-Button([string]$Name) {
-  $w = [Windows.Automation.AutomationElement]::FromHandle((Get-Window))
-  $b = $w.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $Name))
+  # the window may be changing to the next page
+  for ($i = 0; $i -lt 25; $i++) {
+    $b = $null
+    try {
+      $w = [Windows.Automation.AutomationElement]::FromHandle((Get-Window))
+      $b = $w.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $Name))
+    } catch { }
+    if ($b) { break }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not $b) { throw "no button: $Name" }
   $pattern = $null
   if ($b.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $pattern.Select() }
   elseif ($b.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $pattern.Toggle() }
