@@ -9,13 +9,11 @@ New-Item -ItemType Directory -Force $Root | Out-Null
 
 # Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, so deploy the scripts as UTF-8 with BOM.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true
-foreach ($name in 'llmctl.ps1', 'manager-core.ps1', 'llm-manager.ps1', 'native.cs', 'task-inbox.cs') {
+foreach ($name in 'llmctl.ps1', 'manager-core.ps1') {
   [IO.File]::WriteAllText((Join-Path $Root $name), [IO.File]::ReadAllText((Join-Path $src $name), [Text.Encoding]::UTF8), $utf8Bom)
 }
 $configPath = Join-Path $Root 'server.json'
 if (-not (Test-Path $configPath)) { Copy-Item (Join-Path $src 'server.json') $configPath }
-Copy-Item (Join-Path $src 'llm-manager.xaml') (Join-Path $Root 'llm-manager.xaml') -Force
-Copy-Item (Join-Path $src 'llm-manager.vbs') (Join-Path $Root 'llm-manager.vbs') -Force
 New-Item -ItemType Directory -Force (Join-Path $Root 'mcp') | Out-Null
 Copy-Item (Join-Path $src 'mcp\web.mjs') (Join-Path $Root 'mcp\web.mjs') -Force
 

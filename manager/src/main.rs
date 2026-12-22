@@ -215,6 +215,11 @@ impl Ui {
             let commands = self.commands.clone();
             window.on_quit(move || drop(commands.send(Command::Quit)));
         }
+        #[cfg(windows)]
+        // The preferred size in app.slint.
+        if let Some((x, y)) = win::first_place(400.0, 440.0) {
+            window.window().set_position(slint::PhysicalPosition::new(x, y));
+        }
         window.show()?;
         Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.dress(50)));
         Ok(window)

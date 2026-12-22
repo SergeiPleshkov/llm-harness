@@ -1,15 +1,13 @@
 ﻿# Runs the real LLM Manager on Windows with a stand-in for llama-swap and a stand-in for a game. Needs a disposable
 # machine (CI): it points Steam's registry entry at a temporary folder. Refuses to run where Steam is installed.
-# -Exe tests the native manager, without it the PowerShell one is tested. -Shots saves pictures of the window.
-param([string]$Exe, [string]$Shots)
+# -Exe is the program to test. -Shots saves pictures of the window.
+param([Parameter(Mandatory)][string]$Exe, [string]$Shots)
 $ErrorActionPreference = 'Stop'
 $steamKey = 'HKCU:\Software\Valve\Steam'
 if (Test-Path $steamKey) { Write-Host 'Steam is installed here, skipped'; exit 0 }
-$server = Split-Path $PSScriptRoot
 $root = Join-Path $env:TEMP "llm-e2e-$PID"
 $game = Join-Path $root 'Steam\steamapps\common\Test Game\game.exe'
 New-Item -ItemType Directory -Force $root, (Split-Path $game), (Join-Path $root 'run') | Out-Null
-foreach ($f in 'llm-manager.ps1', 'manager-core.ps1', 'native.cs', 'task-inbox.cs', 'llm-manager.xaml') { Copy-Item (Join-Path $server $f) $root }
 Add-Type -Path (Join-Path $PSScriptRoot 'stub-swap.cs') -OutputAssembly (Join-Path $root 'stub.exe') -OutputType ConsoleApplication
 Copy-Item (Join-Path $env:SystemRoot 'System32\PING.EXE') $game
 "`"appid`" `"1`" `"name`" `"Test Game`" `"installdir`" `"Test Game`"" | Set-Content (Join-Path $root 'Steam\steamapps\appmanifest_1.acf')
@@ -40,12 +38,9 @@ function Get-WindowText {
   ($w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '|'
 }
 function Start-Manager([string]$Extra) {
-  if ($Exe) {
-    $a = @('--root', "`"$root`"")
-    if ($Extra) { $a += '--tray' }
-    return Start-Process $Exe $a -PassThru
-  }
-  Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$root\llm-manager.ps1`" $Extra" -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $root 'manager.err')
+  $a = @('--root', "`"$root`"")
+  if ($Extra) { $a += '--tray' }
+  Start-Process $Exe $a -PassThru
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -98,36 +93,41 @@ try {
   Wait-For 'finished tasks leave the list' { (Get-WindowText) -notmatch 'task' }
   Wait-For 'the models return after the game' { (Get-Calls) -eq 'start resume pause resume' }
 
-  if ($Exe) {
-    Wait-For 'the window has its own title bar style' { -not ([E2e.Win]::GetWindowLong((Get-Process -Id $manager.Id).MainWindowHandle, -16) -band 0x10000) } 5
-    Push-Button 'Освободить видеокарту'
-    Wait-For 'the button pauses the models' { (Get-Calls) -eq 'start resume pause resume pause' } 5
-    Wait-For 'the pause is saved' { (Get-Content (Join-Path $root 'run\manager.json') -Raw | ConvertFrom-Json).paused } 5
-    Save-Shot 'paused'
-    Push-Button 'Вернуть модели'
-    Wait-For 'the button returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume' } 5
-    $auth = @{ Authorization = 'Bearer e2e-key' }
-    $u = 'http://127.0.0.1:18081'
-    Invoke-WebRequest "$u/action" -Method Post -Body 'pause' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
-    Wait-For 'the laptop pauses the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause' } 5
-    Wait-For 'the laptop sees the state' { (Invoke-RestMethod "$u/state" -Headers $auth -TimeoutSec 5).state -eq 'paused' } 5
-    Invoke-WebRequest "$u/action" -Method Post -Body 'resume' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
-    Wait-For 'the laptop returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause resume' } 5
-    $ask = { Invoke-WebRequest "$u/pair" -Method Post -Body '{"id":"0000002a000000000000000000000000","name":"MacBook"}' -Headers @{ 'X-LLM-Harness' = '1' } -UseBasicParsing -TimeoutSec 5 }
-    Wait-For 'a new laptop has to be accepted' { $r = & $ask; $r.StatusCode -eq 202 -and (Get-WindowText) -match 'MacBook' } 8
-    Start-Sleep -Milliseconds 1200
-    Save-Shot 'pairing'
-    Push-Button 'Подключить'
-    Wait-For 'the accepted laptop gets the key' { $r = & $ask; $r.StatusCode -eq 200 -and $r.Content -match 'e2e-key' } 5
-    $p = Get-Process -Id $manager.Id
-    Write-Host ('     window open: {0:N1} MB private, {1:N1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB))
-    [void][E2e.Win]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
-    Wait-For 'closing the window leaves the manager running' { $q = Get-Process -Id $manager.Id; $q.MainWindowTitle -ne 'LLM Manager' -and -not $q.HasExited } 5
-    $cpu = (Get-Process -Id $manager.Id).CPU; Start-Sleep -Seconds 10; $p = Get-Process -Id $manager.Id
-    Write-Host ('     in the tray: {0:N1} MB private, {1:N1} MB working set, {2:N0} ms of CPU in 10 s' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), (($p.CPU - $cpu) * 1000))
-    $second = Start-Manager ''
-    Wait-For 'a second start opens the window of the first' { $second.HasExited -and (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' } 10
-  }
+  Wait-For 'the window has its own title bar style' { -not ([E2e.Win]::GetWindowLong((Get-Process -Id $manager.Id).MainWindowHandle, -16) -band 0x10000) } 5
+  Add-Type -AssemblyName System.Windows.Forms
+  $corner = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  Wait-For 'the window stands by the tray' {
+    $r = New-Object System.Drawing.Rectangle
+    [void][E2e.Win]::GetWindowRect((Get-Process -Id $manager.Id).MainWindowHandle, [ref]$r)
+    ($corner.Right - $r.Width) -eq 5 -and ($corner.Bottom - $r.Height) -eq 5
+  } 5
+  Push-Button 'Освободить видеокарту'
+  Wait-For 'the button pauses the models' { (Get-Calls) -eq 'start resume pause resume pause' } 5
+  Wait-For 'the pause is saved' { (Get-Content (Join-Path $root 'run\manager.json') -Raw | ConvertFrom-Json).paused } 5
+  Save-Shot 'paused'
+  Push-Button 'Вернуть модели'
+  Wait-For 'the button returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume' } 5
+  $auth = @{ Authorization = 'Bearer e2e-key' }
+  $u = 'http://127.0.0.1:18081'
+  Invoke-WebRequest "$u/action" -Method Post -Body 'pause' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
+  Wait-For 'the laptop pauses the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause' } 5
+  Wait-For 'the laptop sees the state' { (Invoke-RestMethod "$u/state" -Headers $auth -TimeoutSec 5).state -eq 'paused' } 5
+  Invoke-WebRequest "$u/action" -Method Post -Body 'resume' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
+  Wait-For 'the laptop returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause resume' } 5
+  $ask = { Invoke-WebRequest "$u/pair" -Method Post -Body '{"id":"0000002a000000000000000000000000","name":"MacBook"}' -Headers @{ 'X-LLM-Harness' = '1' } -UseBasicParsing -TimeoutSec 5 }
+  Wait-For 'a new laptop has to be accepted' { $r = & $ask; $r.StatusCode -eq 202 -and (Get-WindowText) -match 'MacBook' } 8
+  Start-Sleep -Milliseconds 1200
+  Save-Shot 'pairing'
+  Push-Button 'Подключить'
+  Wait-For 'the accepted laptop gets the key' { $r = & $ask; $r.StatusCode -eq 200 -and $r.Content -match 'e2e-key' } 5
+  $p = Get-Process -Id $manager.Id
+  Write-Host ('     window open: {0:N1} MB private, {1:N1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB))
+  [void][E2e.Win]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+  Wait-For 'closing the window leaves the manager running' { $q = Get-Process -Id $manager.Id; $q.MainWindowTitle -ne 'LLM Manager' -and -not $q.HasExited } 5
+  $cpu = (Get-Process -Id $manager.Id).CPU; Start-Sleep -Seconds 10; $p = Get-Process -Id $manager.Id
+  Write-Host ('     in the tray: {0:N1} MB private, {1:N1} MB working set, {2:N0} ms of CPU in 10 s' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), (($p.CPU - $cpu) * 1000))
+  $second = Start-Manager ''
+  Wait-For 'a second start opens the window of the first' { $second.HasExited -and (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' } 10
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5
@@ -145,7 +145,7 @@ try {
   $ok = $true
 } finally {
   foreach ($p in $player, $manager) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
-  if (-not $ok) { foreach ($f in 'logs\manager.log', 'manager.err', 'run\calls.log', 'logs\llama-swap.log', 'run\llama-swap.yaml') { Write-Host "--- $f"; Get-Content (Join-Path $root $f) -ErrorAction SilentlyContinue } }
+  if (-not $ok) { foreach ($f in 'logs\manager.log', 'run\calls.log', 'logs\llama-swap.log', 'run\llama-swap.yaml') { Write-Host "--- $f"; Get-Content (Join-Path $root $f) -ErrorAction SilentlyContinue } }
   Remove-Item $steamKey -Recurse -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
   Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

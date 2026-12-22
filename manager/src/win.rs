@@ -19,6 +19,7 @@ use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, PWSTR, Result, s, w};
 
@@ -311,7 +312,31 @@ pub fn menu_open() -> bool {
     known && (info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != GUITHREADINFO_FLAGS(0)
 }
 
-/// The title bar takes the colour of the window, the window goes to the middle of the screen and gets no maximize button.
+/// Where a window with this content, in logical pixels, will be put by `dress`: opened there at once it does not jump.
+pub fn first_place(width: f32, height: f32) -> Option<(i32, i32)> {
+    // The usual frame: 8 pixels at the sides and below, 31 above.
+    by_the_tray(|scale| (((width + 16.0) * scale) as i32, ((height + 39.0) * scale) as i32))
+}
+
+/// The corner of the screen where the clock and the tray are. `size` gets the scale of that screen.
+fn by_the_tray(size: impl Fn(f32) -> (i32, i32)) -> Option<(i32, i32)> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut dpi_y) = (96, 96);
+    unsafe {
+        let screen = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(screen, &mut info).ok().ok()?;
+        let _ = GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    }
+    let scale = dpi as f32 / 96.0;
+    // 12 pixels from the edge. At the sides and below 7 of them are the invisible part of the window's frame.
+    let (edge, top_edge) = ((5.0 * scale) as i32, (12.0 * scale) as i32);
+    let ((width, height), work, screen) = (size(scale), info.rcWork, info.rcMonitor);
+    let x = if work.left > screen.left { work.left + edge } else { work.right - edge - width };
+    let y = if work.top > screen.top { work.top + top_edge } else { work.bottom - edge - height };
+    Some((x.max(work.left), y.max(work.top)))
+}
+
+/// The title bar takes the colour of the window, the window goes next to the tray and gets no maximize button.
 pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
     let window = HWND(window as *mut c_void);
     let rgb = |(r, g, b): (u8, u8, u8)| u32::from_le_bytes([r, g, b, 0]);
@@ -321,14 +346,19 @@ pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
             let _ = DwmSetWindowAttribute(window, attribute, (&raw const value).cast(), 4);
         }
         SetWindowLongW(window, GWL_STYLE, GetWindowLongW(window, GWL_STYLE) & !(WS_MAXIMIZEBOX.0 as i32));
-        let mut r = RECT::default();
-        let (mut x, mut y, mut flags) = (0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOMOVE);
-        if let (Ok(()), Some(m)) = (GetWindowRect(window, &mut r), monitor(window)) {
-            x = m.rcWork.left + (m.rcWork.right - m.rcWork.left - (r.right - r.left)) / 2;
-            y = m.rcWork.top + (m.rcWork.bottom - m.rcWork.top - (r.bottom - r.top)) / 2;
-            flags &= !SWP_NOMOVE;
+        let _ = SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOMOVE);
+        // Coming from a monitor with another scale the window changes its size on the way: then once more.
+        for _ in 0..2 {
+            let mut r = RECT::default();
+            if GetWindowRect(window, &mut r).is_err() {
+                return;
+            }
+            let Some((x, y)) = by_the_tray(|_| (r.right - r.left, r.bottom - r.top)) else { return };
+            if (x, y) == (r.left, r.top) {
+                return;
+            }
+            let _ = SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        let _ = SetWindowPos(window, None, x, y, 0, 0, flags);
     }
 }
 

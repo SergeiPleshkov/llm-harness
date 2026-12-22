@@ -16,14 +16,13 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm test
-  manager:
+  llmctl:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       # Windows PowerShell 5.1, the version the desktop uses
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/core.ps1
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/manager-e2e.ps1
   native-manager:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -83,7 +82,7 @@ jobs:
   # client/install.sh and server/install-shortcuts.ps1 download the program from the latest release. A new version in Cargo.toml makes one.
   release:
     if: github.ref == 'refs/heads/main'
-    needs: [harness, manager, native-manager, mac-app]
+    needs: [harness, llmctl, native-manager, mac-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write

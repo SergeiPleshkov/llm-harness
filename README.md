@@ -86,8 +86,7 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `server/llmctl.ps1` | start/stop/status of llama-server without llama-swap, for diagnostics |
 | `manager/` | LLM Manager, a tray program in Rust and [Slint](https://slint.dev): owns llama-swap, watches for games, shows the window |
 | `server/manager-core.ps1` | the llama-server command line for `llmctl.ps1`; `manager/src/core.rs` has the same rules |
-| `server/llm-manager.*`, `server/native.cs`, `server/task-inbox.cs` | the previous manager in PowerShell, kept as a fallback for now: `C:\llm\llm-manager.vbs` starts it |
-| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) and tests either manager |
+| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) and the program |
 | `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
 | `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, downloads LLM Manager from the latest release, creates the desktop and logon shortcuts, sets up `tailscale serve` |
 | `server/media/` | ComfyUI behind llama-swap: `media-server.mjs` holds a request open until the file is ready, `workflows.mjs` has the graphs |
