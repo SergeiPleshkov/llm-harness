@@ -21,7 +21,8 @@ node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" 3d object.png --out object.gl
   It also waits if a game runs on the desktop, possibly for hours: then tell the user that the job is queued.
 - Write the prompt in English, as a description of the finished picture: subject, setting, light, style, framing. Put
   text that must appear in the picture in quotes. For a video describe the movement and the camera.
-- For 3D use a picture of one whole object on a plain background, seen slightly from above. No such picture: make one
+- For 3D use a picture of one whole object on a plain background, at eye level and turned slightly to the side. The back is
+  guessed from the picture, so expect it to be rough. No such picture: make one
   with `image` first.
 - Look at the result yourself (Read opens pictures) before you show it. If it misses the request, change the prompt
   rather than the seed.

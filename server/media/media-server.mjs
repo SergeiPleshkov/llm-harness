@@ -36,7 +36,7 @@ const comfy = `http://127.0.0.1:${comfyPort}`;
 const [cmd, ...pre] = process.env.MEDIA_COMFY_CMD ? JSON.parse(process.env.MEDIA_COMFY_CMD) // tests
   : [path.join(comfyDir, 'python_embeded', 'python.exe'), '-s', path.join(comfyDir, 'ComfyUI', 'main.py')];
 const child = spawn(cmd, [...pre, '--listen', '127.0.0.1', '--port', String(comfyPort), '--disable-auto-launch',
-  '--disable-all-custom-nodes', '--disable-api-nodes', '--input-directory', input, '--output-directory', output, '--temp-directory', work],
+  '--disable-all-custom-nodes', '--offline', '--input-directory', input, '--output-directory', output, '--temp-directory', work],
 { cwd: comfyDir, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
 child.on('error', (e) => { console.error(`cannot start ComfyUI: ${e.message}`); process.exit(1); });
 child.on('exit', (code) => { console.error(`ComfyUI ended with ${code}`); process.exit(1); });
