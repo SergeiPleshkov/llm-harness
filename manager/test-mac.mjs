@@ -1,7 +1,7 @@
 // Runs the real LLM Manager.app against a stand-in for the desktop: a new laptop is found, connected and set up, then the
 // state is shown and the button works. Needs a disposable Mac (CI): it installs into ~/.claude, ~/.llm-harness and the
 // Keychain, and puts a stand-in for tailscale into /usr/local/bin.  node test-mac.mjs <folder for pictures>
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -68,6 +68,15 @@ const press = (name) => {
   if (r.stdout.trim() !== 'pressed') console.log(`     ${name}: ${r.stdout.trim()} ${r.stderr.trim()}`);
 };
 
+// Another program's icon that was there first.
+const other = spawn('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit');
+  $.NSApplication.sharedApplication.setActivationPolicy(1);
+  const item = $.NSStatusBar.systemStatusBar.statusItemWithLength(-1);
+  item.button.title = 'OTHER';
+  $.NSApplication.sharedApplication.run;`], { stdio: 'ignore' });
+other.unref();
+await sleep(3000);
+
 const zip = path.resolve(import.meta.dirname, 'target/llm-manager-mac.zip');
 console.log(execFileSync('sh', [path.resolve(import.meta.dirname, '../client/install.sh')], { encoding: 'utf8', env: { ...process.env, LLM_MANAGER_ZIP: zip } }));
 try {
@@ -103,13 +112,15 @@ try {
     await sleep(1000);
     if (system('get position of window 1') !== '120, 160') throw new Error(`the window forgot its place: ${system('get position of window 1')}`);
   }
-  console.log(`     icon: ${system('get position of menu bar item 1 of menu bar 2')}`);
+  const place = (name) => spawnSync('osascript', ['-e', `tell application "System Events" to tell process "${name}" to get position of menu bar item 1 of menu bar ${name === 'llm-manager' ? 2 : 1}`], { encoding: 'utf8', timeout: 20000 });
+  for (const name of ['llm-manager', 'osascript']) { const p = place(name); console.log(`     icon of ${name}: ${p.stdout.trim()} ${p.stderr.trim()}`); }
   system('click menu bar item 1 of menu bar 2');
   if (!fs.existsSync(path.join(os.homedir(), 'Library/LaunchAgents/io.github.sergeipleshkov.llm-manager.plist'))) throw new Error('no start at login');
   fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
   fs.appendFileSync(path.join(home, 'logs/delegations.jsonl'), '{"title":"Правка парсера логов","verifyPassed":true,"files":4,"added":120,"deleted":35}\n');
   await sleep(3500);
   shot('6-notification');
+  other.kill();
   const before = opened;
   await waitFor('the state is read on after a notification', () => opened > before + 1, 8);
   const ps = execFileSync('sh', ['-c', 'ps -o rss=,time= -p $(pgrep -x llm-manager)'], { encoding: 'utf8' }).trim();

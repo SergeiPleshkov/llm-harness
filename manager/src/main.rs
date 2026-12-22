@@ -152,18 +152,7 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
         with_ui(Ui::open);
     }
     // Opening the application again opens its window, also where the notch or another program hides the icon.
-    // At login macOS may activate it once without the user.
-    let started = Instant::now();
-    let quiet = Duration::from_secs(if tray_only { 5 } else { 0 });
-    laptop::on_activation(move || {
-        if started.elapsed() >= quiet {
-            with_ui(|ui| {
-                if ui.window.is_none() {
-                    ui.open();
-                }
-            });
-        }
-    });
+    Timer::single_shot(Duration::ZERO, || laptop::on_reopen(|| with_ui(Ui::open)));
     Timer::single_shot(Duration::from_secs(3), laptop::log_icon);
     slint::run_event_loop_until_quit()?;
     UI.set(None);

@@ -2,16 +2,15 @@
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::Bool;
-use objc2::{MainThreadMarker, sel};
+use objc2::runtime::{AnyObject, Bool, NSObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSApplicationDidBecomeActiveNotification, NSColor, NSScreen, NSView,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSScreen, NSView,
     NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWorkspace,
 };
-use objc2_foundation::{NSBundle, NSError, NSNotification, NSNotificationCenter, NSString, NSURL, NSUserDefaults, ns_string};
+use objc2_foundation::{NSBundle, NSError, NSString, NSURL, NSUserDefaults, ns_string};
 use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter};
 use std::path::PathBuf;
-use std::ptr::NonNull;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -160,14 +159,35 @@ pub fn log_icon() {
 
 // --- the window -----------------------------------------------------------------------------------------------------
 
-/// Calls `action` whenever the user turns to the application, for example by opening it once more.
-pub fn on_activation(action: impl Fn() + 'static) {
-    let block = RcBlock::new(move |_: NonNull<NSNotification>| action());
-    // SAFETY: the name is a constant of AppKit, and without a queue the block runs on the thread that posts, the main one.
-    let observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(NSApplicationDidBecomeActiveNotification), None, None, &block)
-    };
-    std::mem::forget(observer); // for as long as the program runs
+define_class!(
+    // SAFETY: NSObject has no requirements for subclasses, and this one has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Box<dyn Fn()>]
+    struct Reopen;
+
+    impl Reopen {
+        #[unsafe(method(reopen:reply:))]
+        fn reopen(&self, _event: &AnyObject, _reply: &AnyObject) {
+            (self.ivars())();
+        }
+    }
+);
+
+/// Calls `action` when the user opens the application that already runs: from the Finder, Spotlight or Launchpad.
+/// To be called in the event loop, because AppKit sets its own handler when that starts.
+pub fn on_reopen(action: impl Fn() + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let handler = Reopen::alloc(mtm).set_ivars(Box::new(action));
+    // SAFETY: the signatures are those of NSObject and NSAppleEventManager; the manager does not retain the handler, so it
+    // is kept for as long as the program runs.
+    unsafe {
+        let handler: Retained<Reopen> = msg_send![super(handler), init];
+        let manager: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+        let (class, id) = (u32::from_be_bytes(*b"aevt"), u32::from_be_bytes(*b"rapp"));
+        let _: () = msg_send![&*manager, setEventHandler: &*handler, andSelector: sel!(reopen:reply:), forEventClass: class, andEventID: id];
+        std::mem::forget(handler);
+    }
 }
 
 fn window_of(view: isize) -> Option<Retained<NSWindow>> {
