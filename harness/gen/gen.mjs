@@ -4,7 +4,7 @@
 //   node gen.mjs edit "<what to change>" <picture> [<second picture>]
 //   node gen.mjs video "<prompt>" [--image <first frame>] [--seconds 5] [--size 1280x720]
 //   node gen.mjs 3d <picture of one object>
-//   options: --out <file>, --seed N (the same seed repeats a result)
+//   options: --out <file>, --seed N (the same seed repeats a result), --model <other model of that kind, see KINDS in workflows.mjs>
 // While a game runs on the desktop the job waits and starts by itself afterwards, like qexec.
 // Prints the path of the file. Exit codes: 0 done, 1 generation failed, 2 usage or input error, 3 desktop unavailable.
 import crypto from 'node:crypto';
@@ -15,13 +15,13 @@ import { finish, isMain } from '../lib/io.mjs';
 import { QUEUED, isPaused, takeTurn, taskReporter, waitWhilePaused, whileNotPaused } from '../lib/queue.mjs';
 
 const KINDS = { image: 'Картинка', edit: 'Правка картинки', video: 'Видео', '3d': '3D-модель' };
-const USAGE = 'usage: gen.mjs image "<prompt>" | edit "<change>" <picture>... | video "<prompt>" [--image <picture>] [--seconds N] | 3d <picture>\n       [--size WxH] [--seed N] [--out <file>]';
+const USAGE = 'usage: gen.mjs image "<prompt>" | edit "<change>" <picture>... | video "<prompt>" [--image <picture>] [--seconds N] | 3d <picture>\n       [--size WxH] [--seed N] [--model M] [--out <file>]';
 const fail = (message, code) => Object.assign(new Error(message), { code });
 
 export function parse(argv) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
-    const m = argv[i].match(/^--(size|seed|out|image|seconds)$/);
+    const m = argv[i].match(/^--(size|seed|out|image|seconds|model)$/);
     if (m) { opt[m[1]] = argv[++i]; if (opt[m[1]] === undefined) throw fail(USAGE, 2); }
     else if (argv[i].startsWith('--')) throw fail(`unknown option ${argv[i]}\n${USAGE}`, 2);
     else pos.push(argv[i]);
@@ -40,6 +40,7 @@ export function parse(argv) {
     if (!m) throw fail('--size must look like 1024x768', 2);
     req.width = Number(m[1]); req.height = Number(m[2]);
   }
+  if (opt.model) req.model = opt.model;
   for (const k of ['seed', 'seconds']) if (opt[k] !== undefined) { req[k] = Number(opt[k]); if (!Number.isFinite(req[k])) throw fail(`--${k} must be a number`, 2); }
   return { req, files, out: opt.out };
 }

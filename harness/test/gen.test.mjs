@@ -59,6 +59,10 @@ test('every kind builds a graph and brings its file back', async () => {
     [['edit', 'make it blue', picture, picture], '.png', 'SaveImage', 'FLUX.2 Klein 4B'],
     [['video', 'a cat runs', '--seconds', '2'], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
     [['video', 'it moves', '--image', picture], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
+    [['image', 'a red cube', '--model', 'flux3'], '.png', 'SaveImage', 'FLUX 3 Klein'],
+    [['edit', 'make it blue', picture, picture, '--model', 'flux3'], '.png', 'SaveImage', 'FLUX 3 Klein'],
+    [['video', 'a cat runs', '--model', 'ltx', '--seconds', '10'], '.mp4', 'SaveVideo', 'LTX-2.5'],
+    [['video', 'it moves', '--model', 'ltx', '--image', picture], '.mp4', 'SaveVideo', 'LTX-2.5'],
     [['3d', picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
   ]) {
     const r = await gen([...args, '--out', out(`${args[0]}-result`), '--seed', '7']);

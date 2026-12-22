@@ -3,11 +3,15 @@
 // build() returns the graph, the id of the node that writes the file and the name of the model.
 
 export const FILES = {
-  text_encoders: ['qwen_3_4b.safetensors', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'],
-  vae: ['ae.safetensors', 'flux2-vae.safetensors', 'wan_2.1_vae.safetensors', 'trellis_2_shape_vae_bf16.safetensors', 'trellis_2_texture_vae_bf16.safetensors'],
+  text_encoders: ['qwen_3_4b.safetensors', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', 'qwen3vl_4b_int8_convrot.safetensors',
+    'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'],
+  vae: ['ae.safetensors', 'flux2-vae.safetensors', 'wan_2.1_vae.safetensors', 'trellis_2_shape_vae_bf16.safetensors', 'trellis_2_texture_vae_bf16.safetensors',
+    'ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors'],
   diffusion_models: ['z_image_turbo_bf16.safetensors', 'flux-2-klein-4b-fp8.safetensors', 'pixal3d_int8_convrot.safetensors',
     'wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors', 'wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors',
-    'wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors', 'wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors'],
+    'wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors', 'wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors',
+    'flux3-image-klein-int8-convrot.safetensors', 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors'],
+  latent_upscale_models: ['ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors'],
   loras: ['wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors', 'wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors',
     'wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors', 'wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors'],
   clip_vision: ['dino_v3_L_naf_fp32.safetensors'],
@@ -117,6 +121,68 @@ function video({ prompt, seed, width = 1280, height = 720, seconds = 5 }, images
   return { nodes, save, model: 'Wan 2.2 14B' };
 }
 
+// LTX-2.5: a short pass at half size, then the latent is doubled and refined; picture and sound come out together.
+const LTX_FPS = 24;
+function videoLtx({ prompt, seed, width = 1280, height = 704, seconds = 5 }, images) {
+  if (!(seconds >= 1 && seconds <= 10)) throw new Error('a video is 1 to 10 seconds long');
+  const { nodes, add } = graph();
+  const length = Math.round(seconds * LTX_FPS / 8) * 8 + 1;
+  const clip = add('CLIPLoader', { clip_name: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', type: 'ltxv', device: 'default' });
+  const vae = add('VAELoader', { vae_name: 'ltx-2.5-video-vae-bf16.safetensors' });
+  const audioVae = add('VAELoader', { vae_name: 'ltx-2.5-audio-vae-bf16.safetensors' });
+  const unet = add('UNETLoader', { unet_name: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', weight_dtype: 'default' });
+  const cond = add('LTXVConditioning', { frame_rate: LTX_FPS, positive: add('CLIPTextEncode', { text: prompt, clip: clip() })(),
+    negative: add('CLIPTextEncode', { text: 'pc game, console game, video game, cartoon, childish, ugly', clip: clip() })() });
+  const guider = add('LTXVDualCFGGuider', { model: unet(), positive: cond(0), negative: cond(1), video_cfg: 1, audio_cfg: 1 });
+  const sampler = add('KSamplerSelect', { sampler_name: 'euler_ancestral' });
+  const sample = (noise, sigmas, latent) => add('LTXVSeparateAVLatent', { av_latent: add('SamplerCustomAdvanced', { noise: add('RandomNoise', { noise_seed: noise })(),
+    guider: guider(), sampler: sampler(), sigmas: add('ManualSigmas', { sigmas })(), latent_image: latent })() });
+
+  // the sides are multiples of 64, because the first pass has half of them and the model works in blocks of 32
+  let half, frame;
+  if (images[0]) {
+    const scaled = add('ImageScaleToTotalPixels', { image: add('LoadImage', { image: images[0] })(), upscale_method: 'area', megapixels: VIDEO_AREA / 1048576, resolution_steps: 64 });
+    const size = add('GetImageSize', { image: scaled() });
+    half = [0, 1].map((i) => add('ComfyMathExpression', { expression: 'a/2', 'values.a': size(i) })(1));
+    frame = add('LTXVPreprocess', { image: scaled(), img_compression: 18 });
+  } else half = fitSize(width, height, VIDEO_AREA).map((v) => Math.max(128, Math.round(v / 64) * 32));
+  const start = (latent, strength) => (frame ? add('LTXVImgToVideoInplace', { vae: vae(), image: frame(), latent, strength, bypass: false })() : latent);
+
+  const empty = add('EmptyLTXVLatentVideo', { width: half[0], height: half[1], length, batch_size: 1 });
+  const silence = add('LTXVEmptyLatentAudio', { frames_number: length, frame_rate: LTX_FPS, batch_size: 1, audio_vae: audioVae() });
+  const draft = sample(seed, '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0',
+    add('LTXVConcatAVLatent', { video_latent: start(empty(), 0.7), audio_latent: silence() })());
+  const larger = add('LTXVLatentUpsampler', { samples: draft(0), vae: vae(),
+    upscale_model: add('LatentUpscaleModelLoader', { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' })() });
+  const done = sample(seed + 1, '0.85, 0.7250, 0.4219, 0.0', add('LTXVConcatAVLatent', { video_latent: start(larger(), 1), audio_latent: draft(1) })());
+  const clipOut = add('CreateVideo', { fps: LTX_FPS, audio: add('LTXVAudioVAEDecode', { samples: done(1), audio_vae: audioVae() })(),
+    images: add('VAEDecodeTiled', { samples: done(0), vae: vae(), tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 })() });
+  const save = add('SaveVideo', { video: clipOut(), filename_prefix: 'video', format: 'mp4', 'format.codec': 'h264', 'format.codec.encoding': 'auto' });
+  return { nodes, save, model: 'LTX-2.5' };
+}
+
+// FLUX 3 Klein makes and edits pictures. It wants a full description of the scene; the caller writes one, so its own prompt writer is not used.
+function flux3({ prompt, seed, width = 1024, height = 1024 }, images) {
+  const { nodes, add } = graph();
+  const clip = add('CLIPLoader', { clip_name: 'qwen3vl_4b_int8_convrot.safetensors', type: 'flux3', device: 'default' });
+  const vae = add('VAELoader', { vae_name: 'flux2-vae.safetensors' });
+  const unet = add('UNETLoader', { unet_name: 'flux3-image-klein-int8-convrot.safetensors', weight_dtype: 'default' });
+  const text = add('CLIPTextEncode', { text: prompt, clip: clip() });
+  const nothing = add('ConditioningZeroOut', { conditioning: text() });
+  let positive = text(), negative = nothing(), latent;
+  if (images.length) {
+    const refs = add('ReferenceMultiLatent', { positive, negative, vae: vae(), resolution: 'resize', 'resolution.megapixels': 1,
+      ...Object.fromEntries(images.map((name, i) => [`images.image${i}`, add('LoadImage', { image: name })()])) });
+    positive = refs(0); negative = refs(1); latent = refs(2);
+  } else {
+    const [w, h] = fitSize(width, height, 2048 * 2048);
+    latent = add('EmptyFlux2LatentImage', { width: w, height: h, batch_size: 1 })();
+  }
+  const samples = add('KSampler', { model: unet(), seed, steps: 16, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive, negative, latent_image: latent, denoise: 1 });
+  const save = add('SaveImage', { images: add('VAEDecode', { samples: samples(), vae: vae() })(), filename_prefix: images.length ? 'edit' : 'image' });
+  return { nodes, save, model: 'FLUX 3 Klein' };
+}
+
 function model3d({ seed }, images) {
   const { nodes, add } = graph();
   const picture = add('LoadImage', { image: images[0] });
@@ -161,9 +227,9 @@ function model3d({ seed }, images) {
 }
 
 const KINDS = {
-  image: { make: image, images: [0, 0], prompt: true },
-  edit: { make: edit, images: [1, 2], prompt: true },
-  video: { make: video, images: [0, 1], prompt: true },
+  image: { make: image, other: { flux3 }, images: [0, 0], prompt: true },
+  edit: { make: edit, other: { flux3 }, images: [1, 2], prompt: true },
+  video: { make: video, other: { ltx: videoLtx }, images: [0, 1], prompt: true },
   '3d': { make: model3d, images: [1, 1], prompt: false },
 };
 
@@ -172,6 +238,8 @@ export function build(kind, params, images) {
   if (!k) throw new Error(`unknown kind: ${kind}`);
   if (k.prompt && !(typeof params.prompt === 'string' && params.prompt.trim())) throw new Error('the prompt is empty');
   if (images.length < k.images[0] || images.length > k.images[1]) throw new Error(`${kind} takes ${k.images.join(' to ')} pictures, got ${images.length}`);
-  const { nodes, save, model } = k.make(params, images);
+  const make = params.model === undefined ? k.make : Object.hasOwn(k.other ?? {}, params.model) && k.other[params.model];
+  if (!make) throw new Error(`unknown model for ${kind}: ${params.model}`);
+  const { nodes, save, model } = make(params, images);
   return { graph: nodes, node: save.id, info: { model } };
 }
