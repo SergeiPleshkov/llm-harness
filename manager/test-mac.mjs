@@ -114,7 +114,12 @@ try {
   }
   const place = (name) => spawnSync('osascript', ['-e', `tell application "System Events" to tell process "${name}" to get position of menu bar item 1 of menu bar ${name === 'llm-manager' ? 2 : 1}`], { encoding: 'utf8', timeout: 20000 });
   for (const name of ['llm-manager', 'osascript']) { const p = place(name); console.log(`     icon of ${name}: ${p.stdout.trim()} ${p.stderr.trim()}`); }
-  const click = () => system('click menu bar item 1 of menu bar 2');
+  // The icon is in the last menu bar: the application has another one only while its window is open.
+  const click = () => {
+    spawnSync('sleep', ['1']); // two quick clicks are a double click
+    const r = spawnSync('osascript', ['-e', 'tell application "System Events" to tell process "llm-manager" to click menu bar item 1 of last menu bar'], { encoding: 'utf8', timeout: 20000 });
+    console.log(`     click: ${r.stdout.trim()} ${r.stderr.trim()}, menu bars: ${system('count menu bars')}`);
+  };
   click();
   await waitFor('a click on the icon puts the window away', () => windows() === '0', 8);
   click();
