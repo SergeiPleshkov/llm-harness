@@ -243,3 +243,31 @@ test('discard drops an interrupted run', async () => {
   assert.equal(fs.existsSync(report.worktree), false);
   assert.equal(git(repo, 'branch', '--list', 'qexec/*'), '');
 });
+
+test('LLM Manager hears about the task: queued, interrupted, running, done', async () => {
+  await setBackend(true);
+  const posts = [];
+  const manager = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => { posts.push({ auth: req.headers.authorization, ...JSON.parse(body) }); res.writeHead(204); res.end(); });
+  });
+  servers.push(manager);
+  await new Promise((r) => manager.listen(0, '127.0.0.1', r));
+  const file = path.join(process.env.LLM_HARNESS_HOME, 'config.json');
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  process.env.QEXEC_TEST_KEY = 'k-test';
+  Object.assign(cfg.endpoints[0], { keyEnv: 'QEXEC_TEST_KEY', tasksUrl: `http://127.0.0.1:${manager.address().port}/tasks` });
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  process.env.QEXEC_FAKE_MODE = 'slow-once';
+  process.env.QEXEC_FAKE_MARK = path.join(tmp, 'mark-manager');
+  const running = run(planFile, { repo: makeRepo('repo-manager') });
+  await until(() => fs.existsSync(process.env.QEXEC_FAKE_MARK));
+  paused = true;
+  await until(() => posts.some((p) => p.state === 'restart'));
+  paused = false;
+  await running;
+  const states = posts.map((p) => p.state).filter((s, i, all) => s !== all[i - 1]);
+  assert.deepEqual(states, ['queued', 'running', 'restart', 'running', 'done']);
+  assert.ok(posts.every((p) => p.title === 'Write the answer file' && p.auth === 'Bearer k-test'));
+});

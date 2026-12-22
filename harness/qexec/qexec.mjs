@@ -43,6 +43,28 @@ function writerAlive(file, pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// Tells LLM Manager on the desktop about a task, for the list in its window: on every change and every 20 s, because the
+// manager forgets a task it has not heard of for a minute. Best effort: without the manager nothing changes.
+function taskReporter(id, title, endpoint) {
+  let state = '', last = Promise.resolve(), timer = null, url, headers;
+  try {
+    const u = new URL(endpoint.url);
+    url = endpoint.tasksUrl ?? `http://${u.hostname}:${Number(u.port || 80) + 1}/tasks`;
+    headers = { 'content-type': 'application/json', authorization: `Bearer ${readKey(endpoint)}` };
+  } catch { return async () => {}; }
+  const post = () => {
+    const body = JSON.stringify({ id, title: title.slice(0, 120), state });
+    last = last.then(() => fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(2000) })).then((r) => r.body?.cancel()).catch(() => {});
+    return last;
+  };
+  return (next) => {
+    state = next;
+    clearInterval(timer);
+    if (state !== 'done') timer = setInterval(post, 20000).unref();
+    return post();
+  };
+}
+
 function setState(runDir, state) {
   fs.writeFileSync(path.join(runDir, 'state.json'), JSON.stringify({ state, pid: process.pid, since: new Date().toISOString() }));
 }
@@ -214,7 +236,7 @@ export async function run(planPath, opts = {}) {
   const warnings = [];
   const cfg = loadConfig();
   const pausePollMs = cfg.qexec?.pausePollMs ?? 15000, watchMs = cfg.qexec?.watchMs ?? 3000;
-  let waitedMs = 0, restarts = 0;
+  let waitedMs = 0, restarts = 0, report = async () => {};
 
   // pick the executor: local Qwen when it is healthy, otherwise Claude. --executor qwen never uses Claude:
   // it stops here when the model is down (before any worktree exists) and keeps a failed Qwen run as is.
@@ -224,7 +246,7 @@ export async function run(planPath, opts = {}) {
   if (name === 'qwen') {
     const b = await resolveBackend({ useCache: false });
     if (b.ok) endpoint = withKey(b);
-    else if (isPaused(b)) { /* wait for the game to end, below */ }
+    else if (isPaused(b)) endpoint = withKey(b.tried.find((t) => t.reason === 'paused')); // wait for the game to end, below
     else if (strict) throw new Error(`local model unavailable: ${b.reason} (--executor qwen does not fall back to Claude)`);
     else { name = 'claude'; fallbackReason = `local model unavailable: ${b.reason}`; }
   }
@@ -233,7 +255,9 @@ export async function run(planPath, opts = {}) {
   fs.copyFileSync(planPath, path.join(runDir, 'plan.md'));
   const base = git(repo, ['rev-parse', opts.base || 'HEAD']);
   fs.writeFileSync(path.join(runDir, 'job.json'), JSON.stringify({ repo, branch, worktree: wt, title: plan.title, opts: { ...opts, repo, base } }, null, 2));
-  setState(runDir, name === 'qwen' ? 'queued' : 'running');
+  if (name === 'qwen') report = taskReporter(id, plan.title, endpoint);
+  const enter = (state, shown = state) => { setState(runDir, state); report(shown); };
+  enter(name === 'qwen' ? 'queued' : 'running');
   if (git(repo, ['status', '--porcelain'])) warnings.push(`uncommitted changes in ${repo} are not in the worktree (it starts from ${base.slice(0, 7)})`);
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   git(repo, ['worktree', 'add', '-q', '-b', branch, wt, base]);
@@ -252,7 +276,7 @@ export async function run(planPath, opts = {}) {
         failures = 0;
         if (!waiting) {
           waiting = true;
-          setState(runDir, 'queued');
+          enter('queued', restarts ? 'restart' : 'queued');
           console.error(`qexec ${id}: queued, the model is paused on the desktop (a game, or the button in LLM Manager)`);
         }
       } else if (b.ok || !waiting || ++failures >= 8) {
@@ -277,7 +301,7 @@ export async function run(planPath, opts = {}) {
         const b = await waitForModel();
         if (!b.ok) return { unavailable: b.reason };
         endpoint = withKey(b);
-        setState(runDir, 'running');
+        enter('running');
         const { result, paused } = await whileNotPaused(watchMs, (signal) => attempt('qwen', signal));
         const interrupted = paused || (result.res.code !== 0 && isPaused(await resolveBackend({ useCache: false })));
         if (!interrupted) return result;
@@ -297,7 +321,7 @@ export async function run(planPath, opts = {}) {
       name = 'claude';
     }
   }
-  if (name === 'claude') { setState(runDir, 'running'); exec = await attempt('claude'); }
+  if (name === 'claude') { report('done'); report = async () => {}; setState(runDir, 'running'); exec = await attempt('claude'); }
   if (exec.name === 'qwen' && !strict && exec.res.code !== 0 && !git(wt, ['status', '--porcelain'])) {
     // Qwen failed before changing anything (server died, API error, timeout): hand the task to Claude
     fallbackReason = `qwen-code exited with ${exec.res.code}${exec.res.timedOut ? ' (timeout)' : ''} without changes: ${tail(exec.res.stderr || exec.parsed.summary || '', 1).slice(0, 200)}`;
@@ -312,7 +336,7 @@ export async function run(planPath, opts = {}) {
     // On the gaming PC itself tests must not load the CPU during a game either.
     for (let paused = true; paused;) {
       await waitForModel();
-      setState(runDir, 'running');
+      enter('running');
       ({ result: v, paused } = await whileNotPaused(watchMs, verify));
     }
   } else v = await verify();
@@ -325,7 +349,8 @@ export async function run(planPath, opts = {}) {
     else warnings.push(`commit in the worktree failed, changes are only staged: ${c.out.split('\n')[0]}`);
   }
 
-  const report = {
+  await report('done');
+  const result = {
     id, repo, branch, worktree: wt, base, head, committed,
     plan: { title: plan.title, verify: plan.verify, path: path.resolve(planPath) },
     executor: { name: exec.name, label: exec.label, exitCode: exec.res.code, timedOut: exec.res.timedOut, ms: exec.res.ms, ...exec.parsed },
@@ -334,16 +359,16 @@ export async function run(planPath, opts = {}) {
     changes: diffInfo(wt, base, committed),
     warnings,
   };
-  fs.writeFileSync(path.join(runDir, 'report.json'), JSON.stringify(report, null, 2));
-  const md = renderReport(report);
+  fs.writeFileSync(path.join(runDir, 'report.json'), JSON.stringify(result, null, 2));
+  const md = renderReport(result);
   fs.writeFileSync(path.join(runDir, 'report.md'), md);
   appendLog('delegations.jsonl', {
     id, repo, title: plan.title, executor: exec.name, label: exec.label, fallbackReason, waitedMs, restarts,
-    executorMs: exec.res.ms, verifyPassed: report.verify.passed, files: report.changes.files,
-    added: report.changes.added, deleted: report.changes.deleted, turns: exec.parsed.turns,
+    executorMs: exec.res.ms, verifyPassed: result.verify.passed, files: result.changes.files,
+    added: result.changes.added, deleted: result.changes.deleted, turns: exec.parsed.turns,
     inTokens: exec.parsed.inTokens, outTokens: exec.parsed.outTokens, costUsd: exec.parsed.costUsd,
   });
-  return { report, md };
+  return { report: result, md };
 }
 
 export function renderReport(r) {
