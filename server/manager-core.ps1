@@ -93,6 +93,17 @@ function New-SwapConfig($cfg, [string]$Root, [string]$McpConfigPath) {
       }
     }
   }
+  # Pictures, videos and 3D: ComfyUI behind media-server.mjs. llama-swap runs one model at a time, so it takes the GPU
+  # from the language model and gives it back. Present when ComfyUI is unpacked into <root>\comfy.
+  $comfy = Join-Path $Root 'comfy\ComfyUI_windows_portable'
+  $node = if ($cfg.mcp.node) { $cfg.mcp.node } else { 'C:\Program Files\nodejs\node.exe' }
+  if (Test-Path $comfy) {
+    $swap.models.media = [ordered]@{
+      cmd = Join-CommandLine @($node, (Join-Path $Root 'media\media-server.mjs'), '--port', '${PORT}', '--comfy', $comfy, '--work', (Join-Path $Root 'run\media'))
+      cmdStop = 'taskkill /f /t /pid ${PID}'
+      ttl = $ttl
+    }
+  }
   # Without this llama-swap lets pages from any origin call the API.
   $origin = if ($cfg.corsOrigin) { [string]$cfg.corsOrigin } else { "http://127.0.0.1:$($cfg.port)" }
   $swap.security = @{ cors = @{ allowedOrigins = @($origin) } }

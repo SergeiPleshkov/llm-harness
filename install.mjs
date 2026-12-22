@@ -27,7 +27,7 @@ const HOOKS = [
   { event: 'SessionStart', script: 'harness/hooks/session-start.mjs', timeout: 10 },
   { event: 'PreToolUse', matcher: 'Read', script: 'harness/hooks/pre-read.mjs', timeout: 5 },
 ];
-const SKILLS = ['qexec', 'shunt'];
+const SKILLS = ['qexec', 'shunt', 'gen'];
 const STATUS_SCRIPT = 'harness/statusline.mjs';
 const isOurs = (cmd, script) => typeof cmd === 'string' && fwd(cmd).includes(`/${script}`);
 

@@ -19,6 +19,9 @@ Copy-Item (Join-Path $src 'llm-manager.vbs') (Join-Path $Root 'llm-manager.vbs')
 New-Item -ItemType Directory -Force (Join-Path $Root 'mcp') | Out-Null
 Copy-Item (Join-Path $src 'mcp\web.mjs') (Join-Path $Root 'mcp\web.mjs') -Force
 
+New-Item -ItemType Directory -Force (Join-Path $Root 'media') | Out-Null
+Copy-Item (Join-Path $src 'media\*.mjs') (Join-Path $Root 'media') -Force
+
 Add-Type -AssemblyName System.Drawing
 function New-Icon([string]$path, [System.Drawing.Color]$bg, [scriptblock]$drawGlyph) {
   $bmp = New-Object System.Drawing.Bitmap 256, 256, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)

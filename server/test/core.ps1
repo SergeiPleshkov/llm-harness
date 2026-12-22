@@ -31,6 +31,11 @@ Check 'swap: the laptop is not refused for its Host header' ($swap.models.heavy.
 Check 'swap: only the configured origin is allowed' ($swap.security.cors.allowedOrigins -join ',') 'http://tauri.localhost'
 Check 'swap: server.json settings are left alone' $cfg.corsOrigin 'http://tauri.localhost'
 Check 'swap: no GPU polling' $swap.performance.disabled 'True'
+Check 'swap: no picture model without ComfyUI' ([bool]$swap.models.media) 'False'
+$withComfy = Join-Path ([IO.Path]::GetTempPath()) "llm-media-test-$PID"
+New-Item -ItemType Directory -Force (Join-Path $withComfy 'comfy\ComfyUI_windows_portable') | Out-Null
+Check 'swap: ComfyUI adds the picture model' ((New-SwapConfig $cfg $withComfy '').models.media.cmd -match 'media-server\.mjs"? --port \$\{PORT\} --comfy') 'True'
+Remove-Item $withComfy -Recurse -Force
 Check 'swap: the key is not written to the file' $swap.apiKeys[0] '${env.LLM_API_KEY}'
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "llm-manager-test-$PID"
