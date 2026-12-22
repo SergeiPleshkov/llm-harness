@@ -91,11 +91,27 @@ try {
   await waitFor('the button pauses the models', async () => { if (!actions.length) press('Освободить видеокарту'); await sleep(1500); return actions[0] === 'pause'; });
   await sleep(2500);
   shot('5-paused');
+  const system = (text) => spawnSync('osascript', ['-e', `tell application "System Events" to tell process "llm-manager" to ${text}`], { encoding: 'utf8', timeout: 20000 }).stdout.trim();
+  const windows = () => system('count windows');
+  system('set position of window 1 to {120, 160}');
+  await sleep(1000);
+  for (const [button, name] of [['AXMinimizeButton', 'yellow'], ['AXCloseButton', 'red']]) {
+    system(`click (first button of window 1 whose subrole is "${button}")`);
+    await waitFor(`the ${name} button puts the window away`, () => windows() === '0', 8);
+    execFileSync('open', ['/Applications/LLM Manager.app']);
+    await waitFor('opening the application again shows the window', () => windows() === '1', 8);
+    await sleep(1000);
+    if (system('get position of window 1') !== '120, 160') throw new Error(`the window forgot its place: ${system('get position of window 1')}`);
+  }
+  console.log(`     icon: ${system('get position of menu bar item 1 of menu bar 2')}`);
+  system('click menu bar item 1 of menu bar 2');
   if (!fs.existsSync(path.join(os.homedir(), 'Library/LaunchAgents/io.github.sergeipleshkov.llm-manager.plist'))) throw new Error('no start at login');
   fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
   fs.appendFileSync(path.join(home, 'logs/delegations.jsonl'), '{"title":"Правка парсера логов","verifyPassed":true,"files":4,"added":120,"deleted":35}\n');
   await sleep(3500);
   shot('6-notification');
+  const before = opened;
+  await waitFor('the state is read on after a notification', () => opened > before + 1, 8);
   const ps = execFileSync('sh', ['-c', 'ps -o rss=,time= -p $(pgrep -x llm-manager)'], { encoding: 'utf8' }).trim();
   console.log(`     memory (KB) and CPU time: ${ps}`);
   const log = path.join(home, 'logs/manager.log');

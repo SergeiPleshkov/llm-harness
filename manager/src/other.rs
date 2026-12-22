@@ -69,5 +69,7 @@ pub fn show_error(text: &str) {
 pub fn menu_open() -> bool {
     false
 }
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn dress(_window: isize, _background: (u8, u8, u8), _text: (u8, u8, u8)) {}
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn bring_to_front(_window: isize) {}

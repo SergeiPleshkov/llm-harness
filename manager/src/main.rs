@@ -19,6 +19,11 @@ mod watcher;
 #[cfg_attr(not(windows), path = "other.rs")]
 mod win;
 
+#[cfg(target_os = "macos")]
+use laptop as shell;
+#[cfg(not(target_os = "macos"))]
+use win as shell;
+
 use slint::{CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use slint::{Timer, TimerMode};
 use std::cell::RefCell;
@@ -44,8 +49,6 @@ struct Ui {
     retry: Timer,
     /// Since when the question about a laptop is shown.
     asked: Option<Instant>,
-    /// When the laptop's window lost the focus and closed.
-    closed: Option<Instant>,
 }
 
 enum Icon {
@@ -127,13 +130,15 @@ fn run(root: PathBuf, tray_only: bool) -> Result<(), Box<dyn Error>> {
 fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
     slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
     let (commands, received) = channel();
+    laptop::place_icon();
     let icon = MenuBarIcon::new()?;
     icon.set_state_icon(chip(state_color(State::Free)));
     icon.set_hint("LLM Manager".into());
-    icon.on_open(|| with_ui(Ui::toggle));
+    icon.on_open(|| with_ui(Ui::open));
     icon.show()?;
     UI.set(Some(Ui::new(commands, Icon::MenuBar(icon))));
     laptop::allow_notifications();
+    laptop::refresh_at_login();
     let first = client::home().join("app.json");
     if !first.exists() {
         let _ = std::fs::create_dir_all(client::home()).and_then(|()| std::fs::write(first, "{}\n"));
@@ -146,6 +151,20 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
     if !tray_only || !client::Client::configured() {
         with_ui(Ui::open);
     }
+    // Opening the application again opens its window, also where the notch or another program hides the icon.
+    // At login macOS may activate it once without the user.
+    let started = Instant::now();
+    let quiet = Duration::from_secs(if tray_only { 5 } else { 0 });
+    laptop::on_activation(move || {
+        if started.elapsed() >= quiet {
+            with_ui(|ui| {
+                if ui.window.is_none() {
+                    ui.open();
+                }
+            });
+        }
+    });
+    Timer::single_shot(Duration::from_secs(3), laptop::log_icon);
     slint::run_event_loop_until_quit()?;
     UI.set(None);
     let _ = watcher.join();
@@ -154,22 +173,7 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
 
 impl Ui {
     fn new(commands: Sender<Command>, tray: Icon) -> Self {
-        Self { commands, tray, window: None, view: None, tray_view: None, retry: Timer::default(), asked: None, closed: None }
-    }
-
-    fn popover(&self) -> bool {
-        matches!(self.tray, Icon::MenuBar(_))
-    }
-
-    /// A click on the icon in the menu bar. It takes the focus from an open window first, and that closes it.
-    #[cfg(not(windows))]
-    fn toggle(&mut self) {
-        if self.window.is_some() {
-            self.close();
-        } else if self.closed.is_none_or(|at| at.elapsed() > Duration::from_millis(400)) {
-            self.open();
-            Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.dress_popover(50, true)));
-        }
+        Self { commands, tray, window: None, view: None, tray_view: None, retry: Timer::default(), asked: None }
     }
 
     fn close(&mut self) {
@@ -187,7 +191,7 @@ impl Ui {
             let _ = self.commands.send(Command::WindowOpen(true));
         }
         if let Some(handle) = self.window.as_ref().and_then(handle) {
-            win::bring_to_front(handle);
+            shell::bring_to_front(handle);
         }
     }
 
@@ -203,8 +207,8 @@ impl Ui {
             CloseRequestResponse::HideWindow
         });
         #[cfg(not(windows))]
-        if self.popover() {
-            window.set_popover(true);
+        if matches!(self.tray, Icon::MenuBar(_)) {
+            window.set_laptop(true);
             window.set_font("".into());
             window.set_at_login(laptop::at_login());
             window.on_toggle_at_login(|| {
@@ -213,10 +217,7 @@ impl Ui {
             });
             let commands = self.commands.clone();
             window.on_quit(move || drop(commands.send(Command::Quit)));
-            window.on_escape(|| with_ui(Ui::close));
-            window.show()?;
-            Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.dress_popover(50, false)));
-            return Ok(window);
+            window.on_put_away(|| with_ui(Ui::close));
         }
         window.show()?;
         Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.dress(50)));
@@ -227,37 +228,11 @@ impl Ui {
     fn dress(&mut self, attempts: u32) {
         let Some(window) = &self.window else { return };
         if let Some(handle) = handle(window) {
-            win::dress(handle, BACKGROUND, TITLE);
-            win::bring_to_front(handle);
+            shell::dress(handle, BACKGROUND, TITLE);
+            shell::bring_to_front(handle);
         } else if attempts > 0 {
             Timer::single_shot(Duration::from_millis(20), move || with_ui(move |ui| ui.dress(attempts - 1)));
         }
-    }
-
-    #[cfg(not(windows))]
-    fn dress_popover(&mut self, attempts: u32, clicked: bool) {
-        #[cfg(target_os = "macos")]
-        if let Some(window) = &self.window {
-            use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-            if window.window().with_winit_window(|w| laptop::dress(w, clicked)).is_none() {
-                if attempts > 0 {
-                    Timer::single_shot(Duration::from_millis(20), move || with_ui(move |ui| ui.dress_popover(attempts - 1, clicked)));
-                }
-                return;
-            }
-            // Like any menu, it closes by a click elsewhere.
-            window.window().on_winit_window_event(|_, event| {
-                if matches!(event, WindowEvent::Focused(false)) {
-                    with_ui(|ui| {
-                        ui.close();
-                        ui.closed = Some(Instant::now());
-                    });
-                }
-                EventResult::Propagate
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (attempts, clicked);
     }
 
     /// One of the two buttons.
@@ -392,7 +367,16 @@ fn handle(window: &MainWindow) -> Option<isize> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn handle(window: &MainWindow) -> Option<isize> {
+    use slint::winit_030::{WinitWindowAccessor, winit::raw_window_handle::HasWindowHandle, winit::raw_window_handle::RawWindowHandle};
+    window.window().with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::AppKit(handle) => Some(handle.ns_view.as_ptr() as isize),
+        _ => None,
+    })?
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn handle(_window: &MainWindow) -> Option<isize> {
     None
 }

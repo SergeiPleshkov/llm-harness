@@ -42,17 +42,15 @@ export component MainWindow inherits Window {
     in property <string> second-button-text;
     callback button-clicked();
     callback second-button-clicked();
-    // On the laptop the window hangs under the icon in the menu bar and has a menu of its own.
-    in property <bool> popover;
+    // On the laptop the icon in the menu bar has no menu, so the window has one.
+    in property <bool> laptop;
     in property <string> font: "Segoe UI";
     in property <bool> at-login;
     callback toggle-at-login();
     callback quit();
-    callback escape();
+    callback put-away();
 
     title: "LLM Manager";
-    no-frame: root.popover;
-    always-on-top: root.popover;
     icon: @image-url("llm-manager.png");
     background: #0B1220;
     default-font-family: root.font;
@@ -73,7 +71,7 @@ export component MainWindow inherits Window {
                 Rectangle { width: 12px; height: 12px; border-radius: 6px; background: root.state-color; animate background { duration: 200ms; } }
             }
             Text { text: root.status-title; color: #E5EAF2; font-size: 24px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
-            if root.popover: Rectangle {
+            if root.laptop: Rectangle {
                 width: 32px;
                 border-radius: 6px;
                 background: more.has-hover ? #1D2A40 : transparent;
@@ -137,11 +135,15 @@ export component MainWindow inherits Window {
         if root.second-button-text != "": Rectangle { height: 8px; }
         if root.second-button-text != "": BigButton { text: root.second-button-text; base: #1D2A40; text-color: #A9B7CA; clicked => { root.second-button-clicked(); } }
     }
-    if root.popover: FocusScope {
+    if root.laptop: FocusScope {
         width: 0px;
         height: 0px;
         init => { self.focus(); }
-        key-pressed(event) => { if (event.text == Key.Escape) { root.escape(); return accept; } reject }
+        key-pressed(event) => {
+            // Command arrives as control on macOS.
+            if (event.text == Key.Escape || (event.modifiers.control && (event.text == "w" || event.text == "m"))) { root.put-away(); return accept; }
+            reject
+        }
     }
 }
 

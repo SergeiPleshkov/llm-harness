@@ -3,14 +3,15 @@
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSColor, NSEvent, NSScreen, NSView, NSWorkspace};
-use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
+use objc2::{MainThreadMarker, sel};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSApplicationDidBecomeActiveNotification, NSColor, NSScreen, NSView,
+    NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWorkspace,
+};
+use objc2_foundation::{NSBundle, NSError, NSNotification, NSNotificationCenter, NSString, NSURL, NSUserDefaults, ns_string};
 use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter};
-use slint::winit_030::winit::dpi::LogicalPosition;
-use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::winit_030::winit::window::Window;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -58,6 +59,13 @@ pub fn at_login() -> bool {
     agent().exists()
 }
 
+/// The application may have moved, or an older version wrote the file.
+pub fn refresh_at_login() {
+    if at_login() {
+        set_at_login(true);
+    }
+}
+
 pub fn set_at_login(on: bool) {
     let file = agent();
     if !on {
@@ -73,7 +81,7 @@ pub fn set_at_login(on: bool) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>io.github.sergeipleshkov.llm-manager</string>
-  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{app}</string><string>--args</string><string>--tray</string></array>
+  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>-a</string><string>{app}</string><string>--args</string><string>--tray</string></array>
   <key>RunAtLoad</key><true/>
 </dict></plist>
 "#
@@ -110,7 +118,10 @@ pub fn allow_notifications() {
 pub fn notify(title: &str, body: &str) {
     if UNREGISTERED.load(Ordering::Relaxed) {
         let script = ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run"];
-        let _ = Command::new("/usr/bin/osascript").args(script).args([title, body]).status();
+        let mut osascript = Command::new("/usr/bin/osascript");
+        osascript.args(script).args([title, body]);
+        // It may wait for an answer to a question of macOS; the state of the desktop must not wait with it.
+        std::thread::spawn(move || osascript.status());
         return;
     }
     let content = UNMutableNotificationContent::new();
@@ -121,40 +132,79 @@ pub fn notify(title: &str, body: &str) {
     UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, None);
 }
 
+// --- the icon -------------------------------------------------------------------------------------------------------
+
+/// macOS puts a new icon to the left of all others, and there a notch or a full bar hides it. Once, before the icon is
+/// made, it gets a place next to the system's icons; where the user drags it later is kept.
+pub fn place_icon() {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let done = ns_string!("iconPlaced");
+    if !defaults.boolForKey(done) {
+        defaults.setDouble_forKey(1.0, ns_string!("NSStatusItem Preferred Position Item-0"));
+        defaults.setBool_forKey(true, done);
+    }
+}
+
+/// For questions about a missing icon.
+pub fn log_icon() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let screens: Vec<_> = NSScreen::screens(mtm).iter().map(|s| (s.frame().origin.x, s.frame().size.width)).collect();
+    for window in NSApplication::sharedApplication(mtm).windows().iter() {
+        if window.class().name().to_string_lossy().contains("StatusBar") {
+            let frame = window.frame();
+            let shown = window.occlusionState().contains(NSWindowOcclusionState::Visible);
+            crate::client::log(&format!("icon: x {}, y {}, width {}, shown {shown}, screens {screens:?}", frame.origin.x, frame.origin.y, frame.size.width));
+        }
+    }
+}
+
 // --- the window -----------------------------------------------------------------------------------------------------
 
-/// Round corners, and a place under the icon: `clicked` says that the pointer is on it now.
-pub fn dress(window: &Window, clicked: bool) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
-    // SAFETY: winit's view lives as long as its window, which is borrowed here.
-    let Some(view) = (unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }) else { return };
-    if let Some(window) = view.window() {
-        window.setOpaque(false);
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
-        window.setHasShadow(true);
-        view.setWantsLayer(true);
-        if let Some(layer) = view.layer() {
-            layer.setCornerRadius(12.0);
-            layer.setMasksToBounds(true);
-        }
-        window.invalidateShadow();
-    }
-
-    let pointer = NSEvent::mouseLocation();
-    let screens = NSScreen::screens(mtm);
-    let Some(primary) = screens.firstObject() else { return };
-    let on = |s: &NSScreen| {
-        let f = s.frame();
-        (f.origin.x..=f.origin.x + f.size.width).contains(&pointer.x) && (f.origin.y..=f.origin.y + f.size.height).contains(&pointer.y)
+/// Calls `action` whenever the user turns to the application, for example by opening it once more.
+pub fn on_activation(action: impl Fn() + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| action());
+    // SAFETY: the name is a constant of AppKit, and without a queue the block runs on the thread that posts, the main one.
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(NSApplicationDidBecomeActiveNotification), None, None, &block)
     };
-    let screen = screens.iter().find(|s| clicked && on(s)).unwrap_or_else(|| primary.clone());
-    let free = screen.visibleFrame(); // without the menu bar; y grows upwards from the bottom of the primary screen
-    let width = window.outer_size().to_logical::<f64>(window.scale_factor()).width;
-    let right = free.origin.x + free.size.width - width - 8.0;
-    let left = if clicked { (pointer.x - width / 2.0).clamp(free.origin.x + 8.0, right) } else { right };
-    let top = primary.frame().size.height - (free.origin.y + free.size.height) + 6.0;
-    window.set_outer_position(LogicalPosition::new(left, top));
-    window.focus_window();
+    std::mem::forget(observer); // for as long as the program runs
+}
+
+fn window_of(view: isize) -> Option<Retained<NSWindow>> {
+    MainThreadMarker::new()?;
+    // SAFETY: the view of an open window of winit, on the main thread.
+    let view = unsafe { Retained::retain(view as *mut NSView) }?;
+    view.window()
+}
+
+/// A dark title bar of the window's own colour. Both the red and the yellow button put the window away into the menu bar.
+pub fn dress(view: isize, (r, g, b): (u8, u8, u8), _text: (u8, u8, u8)) {
+    let Some(window) = window_of(view) else { return };
+    let part = |v: u8| v as f64 / 255.0;
+    window.setTitlebarAppearsTransparent(true);
+    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(part(r), part(g), part(b), 1.0)));
+    // SAFETY: a constant of AppKit.
+    window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+    // It opens on the desktop the user is on, not on the one where it was last.
+    window.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace);
+    if let Some(button) = window.standardWindowButton(NSWindowButton::MiniaturizeButton) {
+        // SAFETY: performClose: is a method of the window, and the window owns the button.
+        unsafe {
+            button.setTarget(Some(&window));
+            button.setAction(Some(sel!(performClose:)));
+        }
+    }
+    // The place where the user left it, on whatever screen.
+    let name = ns_string!("LLM Manager");
+    if !window.setFrameUsingName(name) {
+        window.center();
+    }
+    window.setFrameAutosaveName(name);
+}
+
+pub fn bring_to_front(view: isize) {
+    let (Some(window), Some(mtm)) = (window_of(view), MainThreadMarker::new()) else { return };
+    #[allow(deprecated)] // activate() does not take the focus from another application
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    window.makeKeyAndOrderFront(None);
 }
