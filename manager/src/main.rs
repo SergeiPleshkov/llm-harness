@@ -166,7 +166,7 @@ fn run(role: Option<Role>, root: PathBuf, tray_only: bool) -> Result<(), Box<dyn
 /// The laptop's side.
 #[cfg(not(windows))]
 fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+    laptop::prepare_windows(slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into())).select()?;
     let (commands, received) = channel();
     laptop::place_icon();
     let icon = MenuBarIcon::new()?;
