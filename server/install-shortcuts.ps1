@@ -19,6 +19,9 @@ Copy-Item (Join-Path $src 'llm-manager.vbs') (Join-Path $Root 'llm-manager.vbs')
 New-Item -ItemType Directory -Force (Join-Path $Root 'mcp') | Out-Null
 Copy-Item (Join-Path $src 'mcp\web.mjs') (Join-Path $Root 'mcp\web.mjs') -Force
 
+New-Item -ItemType Directory -Force (Join-Path $Root 'media') | Out-Null
+Copy-Item (Join-Path $src 'media\*.mjs') (Join-Path $Root 'media') -Force
+
 Add-Type -AssemblyName System.Drawing
 function New-Icon([string]$path, [System.Drawing.Color]$bg, [scriptblock]$drawGlyph) {
   $bmp = New-Object System.Drawing.Bitmap 256, 256, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -42,13 +45,16 @@ function New-Icon([string]$path, [System.Drawing.Color]$bg, [scriptblock]$drawGl
 }
 $white = [System.Drawing.Brushes]::White
 $managerIcon = Join-Path $iconDir 'llm-manager.ico'
-New-Icon $managerIcon ([System.Drawing.Color]::FromArgb(37, 99, 235)) {
-  param($g)
-  $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 13)
-  $g.DrawEllipse($pen, 56, 56, 144, 144)
-  $g.FillPolygon($white, [System.Drawing.Point[]]@(
-    (New-Object System.Drawing.Point 104, 78), (New-Object System.Drawing.Point 104, 178), (New-Object System.Drawing.Point 178, 128)))
-  $pen.Dispose()
+# A running manager keeps its icon file open, so an existing one stays.
+if (-not (Test-Path $managerIcon)) {
+  New-Icon $managerIcon ([System.Drawing.Color]::FromArgb(37, 99, 235)) {
+    param($g)
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 13)
+    $g.DrawEllipse($pen, 56, 56, 144, 144)
+    $g.FillPolygon($white, [System.Drawing.Point[]]@(
+      (New-Object System.Drawing.Point 104, 78), (New-Object System.Drawing.Point 104, 178), (New-Object System.Drawing.Point 178, 128)))
+    $pen.Dispose()
+  }
 }
 
 $desktop = [Environment]::GetFolderPath('Desktop')

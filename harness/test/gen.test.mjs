@@ -1,0 +1,102 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { pipeline } from 'node:stream';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gen-test-'));
+process.env.LLM_HARNESS_HOME = path.join(tmp, 'home');
+process.env.GEN_TEST_KEY = 'k-test';
+const { gen, parse } = await import('../gen/gen.mjs');
+const { fitSize } = await import('../../server/media/workflows.mjs');
+
+const port = await new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+const work = path.join(tmp, 'work');
+const media = spawn(process.execPath, [path.join(here, '..', '..', 'server', 'media', 'media-server.mjs'), '--port', String(port), '--comfy', tmp, '--work', work],
+  { env: { ...process.env, MEDIA_COMFY_CMD: JSON.stringify([process.execPath, path.join(here, 'fixtures', 'fake-comfy.mjs')]) }, stdio: 'ignore' });
+function stopMedia() {
+  if (process.platform !== 'win32') return media.kill();
+  try { execFileSync('taskkill', ['/pid', String(media.pid), '/t', '/f'], { stdio: 'ignore' }); } catch { /* already gone */ }
+}
+
+// what llama-swap does: key check, pause, /upstream/<model>/
+let paused = false;
+const swap = http.createServer((req, res) => {
+  if (req.url === '/health') return res.end('{}');
+  if (req.headers.authorization !== 'Bearer k-test') { res.writeHead(401); return res.end(); }
+  if (req.url === '/api/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    return res.write(`data:${JSON.stringify({ type: 'pauseChanged', data: JSON.stringify({ paused }) })}\n\n`);
+  }
+  if (req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ data: [{ id: 'm' }, { id: 'media' }] })); }
+  if (paused) { res.writeHead(503); return res.end(); }
+  const up = http.request({ host: '127.0.0.1', port, path: req.url.replace('/upstream/media', ''), method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); pipeline(r, res, () => {}); });
+  up.on('error', () => res.destroy());
+  res.on('close', () => up.destroy());
+  req.pipe(up);
+});
+await new Promise((r) => swap.listen(0, '127.0.0.1', r));
+fs.mkdirSync(process.env.LLM_HARNESS_HOME, { recursive: true });
+fs.writeFileSync(path.join(process.env.LLM_HARNESS_HOME, 'config.json'), JSON.stringify({
+  endpoints: [{ name: 't', url: `http://127.0.0.1:${swap.address().port}`, model: 'm', keyEnv: 'GEN_TEST_KEY', tasksUrl: 'http://127.0.0.1:9/tasks' }],
+  cacheTtlMs: 0, qexec: { pausePollMs: 50, watchMs: 50 } }));
+after(() => { stopMedia(); swap.closeAllConnections(); swap.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+for (let i = 0; i < 100; i++) { if (await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)) break; await new Promise((r) => setTimeout(r, 100)); }
+
+const picture = path.join(tmp, 'in.png');
+fs.writeFileSync(picture, Buffer.from('89504e470d0a1a0a00000000', 'hex'));
+const out = (n) => path.join(tmp, n);
+
+test('every kind builds a graph and brings its file back', async () => {
+  for (const [args, ext, by, model] of [
+    [['image', 'a red cube'], '.png', 'SaveImage', 'Z-Image-Turbo'],
+    [['edit', 'make it blue', picture, picture], '.png', 'SaveImage', 'FLUX.2 Klein 4B'],
+    [['video', 'a cat runs', '--seconds', '2'], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
+    [['video', 'it moves', '--image', picture], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
+    [['3d', picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
+  ]) {
+    const r = await gen([...args, '--out', out(`${args[0]}-result`), '--seed', '7']);
+    assert.equal(r.saved.length, 1);
+    assert.equal(path.extname(r.saved[0]), ext);
+    assert.equal(fs.readFileSync(r.saved[0], 'utf8'), `made by ${by}`);
+    assert.equal(r.model, model);
+    assert.equal(r.seed, 7);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(work, 'input')), [], 'pictures sent by the client are removed');
+  assert.deepEqual(fs.readdirSync(path.join(work, 'output')).filter((f) => f !== 'calls.json'), [], 'results are removed');
+});
+
+test('an error of the model is reported, not retried', async () => {
+  await assert.rejects(gen(['image', 'boom', '--out', out('x')]), (e) => e.code === 1 && /KSampler: out of memory/.test(e.message));
+});
+
+test('a game: the job is stopped, waits and starts again', async () => {
+  const running = gen(['image', 'hang', '--out', out('y')]);
+  const outcome = running.then(() => 'done', (e) => e.message);
+  await new Promise((r) => setTimeout(r, 400));
+  paused = true;
+  const calls = path.join(work, 'output', 'calls.json');
+  for (let i = 0; i < 100 && !(fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes('/interrupt')); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.match(fs.readFileSync(calls, 'utf8'), /interrupt/, 'ComfyUI is told to stop');
+  assert.equal(await Promise.race([outcome, new Promise((r) => setTimeout(r, 300, 'waiting'))]), 'waiting');
+  // it starts again after the game; the media server going away ends it with an error
+  paused = false;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await Promise.race([outcome, new Promise((r) => setTimeout(r, 100, 'waiting'))]), 'waiting');
+  stopMedia();
+  assert.notEqual(await outcome, 'done');
+});
+
+test('arguments', () => {
+  assert.deepEqual(parse(['image', 'p', '--size', '1280x720']).req, { kind: 'image', prompt: 'p', width: 1280, height: 720 });
+  for (const bad of [[], ['image'], ['3d'], ['edit', 'p'], ['image', 'p', 'extra.png'], ['other', 'x'], ['image', 'p', '--size', 'big'], ['image', 'p', '--nope', '1']]) assert.throws(() => parse(bad), { code: 2 });
+  assert.deepEqual(fitSize(1920, 1080, 1280 * 720), [1280, 720]);
+  assert.deepEqual(fitSize(1000, 1000, 2048 * 2048), [992, 992]);
+  assert.throws(() => fitSize(10, 5000, 1e6));
+});

@@ -12,6 +12,7 @@ import { makeBackend, unloadOllama } from './lib/backend.mjs';
 import { runPythonTests } from './lib/util.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// 'hard' and 'longctx_big' run only when --suites names them.
 const SUITES = ['code', 'reasoning', 'instruct', 'russian', 'tools', 'agentic', 'longctx', 'vision'];
 
 function parseArgs(argv) {
@@ -28,7 +29,7 @@ function parseArgs(argv) {
 
 async function loadTasks() {
   const all = [];
-  for (const s of ['code', 'reasoning', 'instruct', 'tools', 'agentic', 'longctx', 'vision']) {
+  for (const s of ['code', 'reasoning', 'instruct', 'tools', 'agentic', 'longctx', 'vision', 'hard']) {
     const mod = await import(`./tasks/${s}.mjs`);
     all.push(...mod.default);
   }
@@ -37,9 +38,9 @@ async function loadTasks() {
 
 async function validate() {
   let bad = 0;
-  const code = (await import('./tasks/code.mjs')).default;
+  const code = [...(await import('./tasks/code.mjs')).default, ...(await import('./tasks/hard.mjs')).default];
   for (const t of code) {
-    const r = runPythonTests(t.ref, t.tests);
+    const r = runPythonTests(t.ref, t.tests, 90000);
     const empty = runPythonTests('def nothing():\n    pass\n', t.tests);
     const ok = r.total > 0 && r.passed === r.total && empty.passed < empty.total;
     if (!ok) bad++;
@@ -82,7 +83,7 @@ async function main() {
   }
 
   const work = [];
-  for (const t of tasks) for (let s = 0; s < (['code', 'reasoning'].includes(t.suite) ? opt.samples : 1); s++) work.push([t, s]);
+  for (const t of tasks) for (let s = 0; s < (['code', 'reasoning', 'hard'].includes(t.suite) ? opt.samples : 1); s++) work.push([t, s]);
   console.log(`${opt.label}: ${work.length} runs against ${cfg.kind} ${cfg.model}`);
   const started = Date.now();
   let i = 0;

@@ -253,7 +253,8 @@ function Get-View {
   $free = 'Освободить видеокарту'
   $active = @($script:models | Where-Object { $_.state -notin 'stopped', 'shutdown' })[0]
   if (-not $active) { return @{ State = 'free'; Color = '#64748B'; Title = 'Свободно'; Text = "Модель загрузится по запросу.`n$($script:memoryText)"; Button = $free; Note = '' } }
-  $name = if ($active.aliases) { @($active.aliases)[0] } else { $active.id }
+  if ($active.id -eq 'media') { $script:speed = 0.0 }
+  $name = if ($active.id -eq 'media') { 'Картинки, видео и 3D' } elseif ($active.aliases) { @($active.aliases)[0] } else { $active.id }
   if ($active.state -eq 'starting') { return @{ State = 'loading'; Color = '#F59E0B'; Title = 'Загружается'; Text = "$name`n$($script:memoryText)"; Button = $free; Note = '' } }
   $speedText = if ($script:speed -gt 0) { ', {0:N0} токенов/с' -f $script:speed } else { '' }
   $title = if ($script:inflight.Count) { 'Работает' } else { 'Готова' }

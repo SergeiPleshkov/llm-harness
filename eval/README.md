@@ -16,7 +16,7 @@ node eval/run.mjs --label other --kind ollama --base-url http://127.0.0.1:11434 
 node eval/report.mjs qwen4 other --md eval/results/compare.md
 ```
 
-Options: `--suites code,reasoning,...`, `--only id1,id2`, `--samples N` (code and reasoning only), `--resume`
+Options: `--suites code,reasoning,...`, `--only id1,id2`, `--samples N` (code, reasoning and hard only), `--resume`
 (continue an interrupted run; `--samples 2 --resume` adds the second sample), `--no-think`.
 
 ## Suites
@@ -30,6 +30,7 @@ Options: `--suites code,reasoning,...`, `--only id1,id2`, `--samples N` (code an
 | tools | 7 single-turn tool-call checks + a 4-step search/read/calculate loop | argument-level checks |
 | agentic | 3 mini repos: fix bugs, implement from tests, rename across files; tools: list/read/write/grep/run_tests | visible + hidden tests pass |
 | longctx | 3 facts (one with a superseded distractor) hidden in ~8k / 32k / 64k tokens of filler | exact codes |
+| hard | 6 harder Python tasks (regex engine, spreadsheet, cron, dependency resolver, Lisp, sequence tree); only with `--suites hard` | hidden tests, mostly against a brute-force oracle |
 | vision | read an invoice, count shapes, read a bar chart, read a terminal error | exact fields |
 
 Thinking mode is on for both backends (the models' default). Sampling is fixed (temperature 0.6, top_p 0.95,
@@ -41,7 +42,8 @@ top_k 20, seed = sample index + 1). Results are written to `eval/results/<label>
   isolation). Run them only against models you trust with a throwaway account's rights.
 - A run compares *model + quantization + runtime*, not weights alone: llama.cpp and Ollama differ in kernels,
   context handling and offload. Speeds are only comparable on the same hardware.
-- Qwen4-35B-A3B scores 96% on average, close to the ceiling: a better model needs harder tasks to show it.
+- Qwen4-35B-A3B scores 96% on average, close to the ceiling. To compare it with another
+  strong model, add `--suites hard --samples 3`.
 - A game pauses the model: do not start a game during a run.
 - One sample per task is noisy: a 5-point gap between two models is within noise. Use `--samples 3` for
   decisions that matter.
