@@ -45,13 +45,16 @@ function New-Icon([string]$path, [System.Drawing.Color]$bg, [scriptblock]$drawGl
 }
 $white = [System.Drawing.Brushes]::White
 $managerIcon = Join-Path $iconDir 'llm-manager.ico'
-New-Icon $managerIcon ([System.Drawing.Color]::FromArgb(37, 99, 235)) {
-  param($g)
-  $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 13)
-  $g.DrawEllipse($pen, 56, 56, 144, 144)
-  $g.FillPolygon($white, [System.Drawing.Point[]]@(
-    (New-Object System.Drawing.Point 104, 78), (New-Object System.Drawing.Point 104, 178), (New-Object System.Drawing.Point 178, 128)))
-  $pen.Dispose()
+# A running manager keeps its icon file open, so an existing one stays.
+if (-not (Test-Path $managerIcon)) {
+  New-Icon $managerIcon ([System.Drawing.Color]::FromArgb(37, 99, 235)) {
+    param($g)
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 13)
+    $g.DrawEllipse($pen, 56, 56, 144, 144)
+    $g.FillPolygon($white, [System.Drawing.Point[]]@(
+      (New-Object System.Drawing.Point 104, 78), (New-Object System.Drawing.Point 104, 178), (New-Object System.Drawing.Point 178, 128)))
+    $pen.Dispose()
+  }
 }
 
 $desktop = [Environment]::GetFolderPath('Desktop')
