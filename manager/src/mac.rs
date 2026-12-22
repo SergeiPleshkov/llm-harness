@@ -5,13 +5,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSScreen, NSView,
-    NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWorkspace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWorkspace,
 };
 use objc2_foundation::{NSBundle, NSError, NSString, NSURL, NSUserDefaults, ns_string};
 use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter};
 use std::path::PathBuf;
 use std::process::Command;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const SHELL: &str = "/bin/zsh";
@@ -220,6 +221,29 @@ pub fn dress(view: isize, (r, g, b): (u8, u8, u8), _text: (u8, u8, u8)) {
         window.center();
     }
     window.setFrameAutosaveName(name);
+}
+
+/// Esc, Command-W and Command-M close the window. By the place of the key, so that they work with a Russian layout too.
+pub fn close_by_keys() {
+    const W: u16 = 13;
+    const M: u16 = 46;
+    const ESC: u16 = 53;
+    let handler = RcBlock::new(|event: NonNull<NSEvent>| {
+        // SAFETY: AppKit gives a valid event for the time of the call.
+        let pressed = unsafe { event.as_ref() };
+        let command = pressed.modifierFlags().contains(NSEventModifierFlags::Command);
+        let closes = matches!((pressed.keyCode(), command), (W | M, true) | (ESC, false));
+        let window = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).keyWindow());
+        match window.filter(|_| closes) {
+            Some(window) => {
+                window.performClose(None);
+                std::ptr::null_mut()
+            }
+            None => event.as_ptr(),
+        }
+    });
+    // SAFETY: the block returns the event it got, or null. AppKit keeps the monitor until the application ends.
+    let _ = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) };
 }
 
 /// Does the user work with this window now?

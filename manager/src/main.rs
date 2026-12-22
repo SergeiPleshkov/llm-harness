@@ -139,6 +139,7 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
     UI.set(Some(Ui::new(commands, Icon::MenuBar(icon))));
     laptop::allow_notifications();
     laptop::refresh_at_login();
+    laptop::close_by_keys();
     let first = client::home().join("app.json");
     if !first.exists() {
         let _ = std::fs::create_dir_all(client::home()).and_then(|()| std::fs::write(first, "{}\n"));
@@ -213,7 +214,6 @@ impl Ui {
             });
             let commands = self.commands.clone();
             window.on_quit(move || drop(commands.send(Command::Quit)));
-            window.on_put_away(|| with_ui(Ui::close));
         }
         window.show()?;
         Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.dress(50)));

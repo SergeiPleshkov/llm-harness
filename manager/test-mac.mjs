@@ -125,11 +125,14 @@ try {
   click();
   await waitFor('the next click opens it', () => windows() === '1', 8);
   await sleep(1000);
-  system('set frontmost to true');
-  spawnSync('osascript', ['-e', 'tell application "System Events" to keystroke "w" using command down']);
-  await waitFor('Command-W puts the window away', () => windows() === '0', 8);
-  click();
-  await waitFor('there is one window', () => windows() === '1', 8);
+  for (const [name, key] of [['Command-W', 'key code 13 using command down'], ['Esc', 'key code 53']]) {
+    const r = spawnSync('osascript', ['-e', `tell application "System Events" to ${key}`], { encoding: 'utf8', timeout: 20000 });
+    if (r.stderr) console.log(`     ${name}: ${r.stderr.trim()}`);
+    await waitFor(`${name} puts the window away`, () => windows() === '0', 8);
+    click();
+    await waitFor('there is one window', () => windows() === '1', 8);
+    await sleep(1000);
+  }
   if (!fs.existsSync(path.join(os.homedir(), 'Library/LaunchAgents/io.github.sergeipleshkov.llm-manager.plist'))) throw new Error('no start at login');
   fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
   fs.appendFileSync(path.join(home, 'logs/delegations.jsonl'), '{"title":"Правка парсера логов","verifyPassed":true,"files":4,"added":120,"deleted":35}\n');

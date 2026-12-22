@@ -48,7 +48,6 @@ export component MainWindow inherits Window {
     in property <bool> at-login;
     callback toggle-at-login();
     callback quit();
-    callback put-away();
 
     title: "LLM Manager";
     icon: @image-url("llm-manager.png");
@@ -134,16 +133,6 @@ export component MainWindow inherits Window {
         if root.button-text != "": BigButton { text: root.button-text; base: root.paused ? #159447 : #2563A8; clicked => { root.button-clicked(); } }
         if root.second-button-text != "": Rectangle { height: 8px; }
         if root.second-button-text != "": BigButton { text: root.second-button-text; base: #1D2A40; text-color: #A9B7CA; clicked => { root.second-button-clicked(); } }
-    }
-    if root.laptop: FocusScope {
-        width: 0px;
-        height: 0px;
-        init => { self.focus(); }
-        key-pressed(event) => {
-            // Command arrives as control on macOS.
-            if (event.text == Key.Escape || (event.modifiers.control && (event.text == "w" || event.text == "m"))) { root.put-away(); return accept; }
-            reject
-        }
     }
 }
 

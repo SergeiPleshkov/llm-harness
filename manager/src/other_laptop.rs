@@ -25,6 +25,7 @@ pub fn in_front(_window: isize) -> bool {
     true
 }
 pub fn log_icon() {}
+pub fn close_by_keys() {}
 pub fn on_reopen(_action: impl Fn() + 'static) {}
 pub fn allow_notifications() {}
 pub fn notify(title: &str, body: &str) {
