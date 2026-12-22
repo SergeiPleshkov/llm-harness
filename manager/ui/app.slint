@@ -1,0 +1,123 @@
+import { ScrollView } from "std-widgets.slint";
+
+export struct TaskRow { name: string, status: string }
+export struct Program { name: string, path: string }
+
+export component MainWindow inherits Window {
+    in property <color> state-color: #64748B;
+    in property <string> status-title;
+    in property <string> status-text;
+    in property <string> button-text;
+    in property <bool> paused;          // the button gives the models back
+    in property <string> note;
+    in property <string> list-title;
+    in property <[TaskRow]> tasks;
+    callback button-clicked();
+
+    title: "LLM Manager";
+    icon: @image-url("llm-manager.png");
+    background: #0B1220;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    preferred-width: 400px;
+    preferred-height: 440px;
+    min-width: 360px;
+    min-height: 340px;
+
+    VerticalLayout {
+        padding: 22px;
+        padding-top: 18px;
+
+        HorizontalLayout {
+            spacing: 11px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 12px; height: 12px; border-radius: 6px; background: root.state-color; animate background { duration: 200ms; } }
+            }
+            Text { text: root.status-title; color: #E5EAF2; font-size: 24px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+        }
+        Rectangle { height: 8px; }
+        Text { text: root.status-text; color: #A9B7CA; wrap: word-wrap; }
+        Rectangle { height: 20px; }
+
+        if root.tasks.length > 0: Text { text: root.list-title; color: #91A8C4; font-size: 12px; }
+        if root.tasks.length > 0: Rectangle { height: 7px; }
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            VerticalLayout {
+                alignment: start;
+                spacing: 7px;
+                for task in root.tasks: Rectangle {
+                    height: 40px;
+                    background: #121C2D;
+                    border-color: #26364D;
+                    border-width: 1px;
+                    border-radius: 8px;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        Text { text: task.name; color: #E5EAF2; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: task.status; color: #9AAAC0; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 14px; }
+
+        Rectangle {
+            height: 48px;
+            if root.button-text == "": Text { text: root.note; color: #A9B7CA; }
+            if root.button-text != "": Rectangle {
+                private property <color> base: root.paused ? #159447 : #2563A8;
+                background: touch.pressed ? base.darker(20%) : touch.has-hover ? base.brighter(15%) : base;
+                animate background { duration: 100ms; }
+                border-radius: 8px;
+                border-width: focus.has-focus && focus.by-keyboard ? 2px : 0px;
+                border-color: #E5EAF2;
+                accessible-role: button;
+                accessible-label: root.button-text;
+                accessible-action-default => { root.button-clicked(); }
+                focus := FocusScope {
+                    private property <bool> by-keyboard;
+                    focus-changed-event(reason) => { self.by-keyboard = reason == FocusReason.tab-navigation; }
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == Key.Space) { root.button-clicked(); return accept; }
+                        reject
+                    }
+                }
+                touch := TouchArea { mouse-cursor: pointer; clicked => { root.button-clicked(); } }
+                Text { text: root.button-text; color: white; font-size: 15px; font-weight: 600; accessible-role: none; }
+            }
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <image> state-icon;
+    in property <string> hint;
+    in property <bool> in-game;
+    in property <[Program]> programs;
+    callback open();
+    callback mark-game(string);
+    callback mark-not-game();
+    callback open-logs();
+    callback quit();
+
+    icon: root.state-icon;
+    tooltip: root.hint;
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Открыть"; activated => { root.open(); } }
+        MenuSeparator { }
+        if !root.in-game: Menu {
+            title: "Это игра";
+            for program in root.programs: MenuItem { title: program.name; activated => { root.mark-game(program.path); } }
+        }
+        if root.in-game: MenuItem { title: "Это не игра"; activated => { root.mark-not-game(); } }
+        MenuItem { title: "Журнал"; activated => { root.open-logs(); } }
+        MenuSeparator { }
+        MenuItem { title: "Выход (модели остановятся)"; activated => { root.quit(); } }
+    }
+}

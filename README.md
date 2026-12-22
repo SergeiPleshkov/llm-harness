@@ -82,15 +82,12 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | Path | What |
 |---|---|
 | `server/llmctl.ps1` | start/stop/status of llama-server without llama-swap, for diagnostics |
-| `server/llm-manager.ps1` | tray program: owns llama-swap, watches for games, shows the window |
-| `server/manager-core.ps1` | shared rules: llama-server command line, llama-swap config, game detection, modes |
-| `server/native.cs` | Windows calls: process list, full-screen check, job object, NVML, llama-swap events |
-| `server/task-inbox.cs` | receives the state of `qexec` tasks for the list in the window |
-| `server/llm-manager.xaml` | window layout |
-| `server/llm-manager.vbs` | launches the manager without showing a PowerShell console |
-| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) |
+| `manager/` | LLM Manager, a tray program in Rust and [Slint](https://slint.dev): owns llama-swap, watches for games, shows the window |
+| `server/manager-core.ps1` | the llama-server command line for `llmctl.ps1`; `manager/src/core.rs` has the same rules |
+| `server/llm-manager.*`, `server/native.cs`, `server/task-inbox.cs` | the previous manager in PowerShell, kept as a fallback for now: `C:\llm\llm-manager.vbs` starts it |
+| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) and tests either manager |
 | `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
-| `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, creates the desktop and logon shortcuts, sets up `tailscale serve` |
+| `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, downloads LLM Manager from the latest release, creates the desktop and logon shortcuts, sets up `tailscale serve` |
 | `server/media/` | ComfyUI behind llama-swap: `media-server.mjs` holds a request open until the file is ready, `workflows.mjs` has the graphs |
 | `server/mcp/web.mjs` | MCP server for the web chat: `web_search`, `web_fetch` |
 | `server/bench.ps1` | decode, prefill, tool-call and vision checks |
@@ -102,8 +99,9 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `install.mjs` | installs hooks, status line and skills into `~/.claude` (`--uninstall` reverts) |
 | `tools/llm-discovery.ps1` | read-only survey of a Windows machine before you start |
 
-Everything is plain Node (20+, no dependencies; 22+ to run the tests) or Windows PowerShell 5.1. `npm test` runs the
-test suite.
+Everything except LLM Manager is plain Node (20+, no dependencies; 22+ to run the tests) or Windows PowerShell 5.1.
+`npm test` runs the test suite. LLM Manager needs no compiler on the desktop: GitHub Actions builds it and publishes a
+release when the version in `manager/Cargo.toml` changes. `cargo test` in `manager/` also works on macOS and Linux.
 
 ## Setup
 
@@ -140,6 +138,7 @@ test suite.
 8. Open **LLM Manager** once; after that it starts in the tray at logon, without loading a model. It finds games by
    their Steam, Epic or Riot folder, and otherwise by a full-screen program that keeps the GPU busy for 5 seconds.
    Wrong guesses are fixed in the tray menu: "Это игра" / "Это не игра". Its log is `C:\llm\logs\manager.log`.
+   The program is not signed, so Smart App Control in Windows 11, where it is on, may refuse to start it.
 
    llama-swap listens on this PC only, and `tailscale serve` passes the laptop's requests to it at the same address as
    before. The web chat is at `/upstream/heavy/` on that address; the browser asks for a login: any

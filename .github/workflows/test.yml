@@ -1,7 +1,6 @@
 name: test
 on:
   push:
-    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -25,3 +24,48 @@ jobs:
       # Windows PowerShell 5.1, the version the desktop uses
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/core.ps1
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/manager-e2e.ps1
+  native-manager:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # The desktop needs no Visual C++ runtime then.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            manager/target
+          key: manager-${{ hashFiles('manager/Cargo.lock') }}
+      - run: cargo test --release --locked
+        working-directory: manager
+      - run: cargo build --release --locked
+        working-directory: manager
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/manager-e2e.ps1 -Exe manager/target/release/llm-manager.exe -Shots shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: llm-manager
+          path: |
+            manager/target/release/llm-manager.exe
+            shots
+  # server/install-shortcuts.ps1 downloads the program from the latest release. A new version in Cargo.toml makes one.
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [harness, manager, native-manager]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: llm-manager, path: built }
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' manager/Cargo.toml | head -1)
+          tag="manager-v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already released"; exit 0; fi
+          gh release create "$tag" built/manager/target/release/llm-manager.exe --target "$GITHUB_SHA" \
+            --title "LLM Manager $version" --notes "Built from $GITHUB_SHA by GitHub Actions."

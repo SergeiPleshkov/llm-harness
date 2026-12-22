@@ -1,5 +1,7 @@
 ﻿# Runs the real LLM Manager on Windows with a stand-in for llama-swap and a stand-in for a game. Needs a disposable
 # machine (CI): it points Steam's registry entry at a temporary folder. Refuses to run where Steam is installed.
+# -Exe tests the native manager, without it the PowerShell one is tested. -Shots saves pictures of the window.
+param([string]$Exe, [string]$Shots)
 $ErrorActionPreference = 'Stop'
 $steamKey = 'HKCU:\Software\Valve\Steam'
 if (Test-Path $steamKey) { Write-Host 'Steam is installed here, skipped'; exit 0 }
@@ -38,7 +40,38 @@ function Get-WindowText {
   ($w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '|'
 }
 function Start-Manager([string]$Extra) {
+  if ($Exe) {
+    $a = @('--root', "`"$root`"")
+    if ($Extra) { $a += '--tray' }
+    return Start-Process $Exe $a -PassThru
+  }
   Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$root\llm-manager.ps1`" $Extra" -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $root 'manager.err')
+}
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -Namespace E2e -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, int flags);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out System.Drawing.Rectangle r);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, int message, IntPtr a, IntPtr b);
+[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
+'@ -ReferencedAssemblies System.Drawing
+function Save-Shot([string]$Name) {
+  if (-not $Shots) { return }
+  Start-Sleep -Milliseconds 1200
+  $w = (Get-Process -Id $manager.Id).MainWindowHandle
+  $r = New-Object System.Drawing.Rectangle
+  [void][E2e.Win]::GetWindowRect($w, [ref]$r)   # right and bottom arrive in Width and Height
+  $bmp = New-Object System.Drawing.Bitmap ($r.Width - $r.X), ($r.Height - $r.Y)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $dc = $g.GetHdc(); [void][E2e.Win]::PrintWindow($w, $dc, 2); $g.ReleaseHdc($dc)
+  New-Item -ItemType Directory -Force $Shots | Out-Null
+  $bmp.Save((Join-Path (Resolve-Path $Shots) "$Name.png")); $g.Dispose(); $bmp.Dispose()
+}
+function Push-Button([string]$Name) {
+  $a = [Windows.Automation.AutomationElement]
+  $w = $a::FromHandle((Get-Process -Id $manager.Id).MainWindowHandle)
+  $b = $w.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ($a::NameProperty), $Name))
+  $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
 $manager = $null; $player = $null; $ok = $false
@@ -54,14 +87,34 @@ try {
   Send-Task '{"id":"1","title":"First task","state":"running"}'
   Send-Task '{"id":"2","title":"Second task","state":"queued"}'
   Wait-For 'the window lists the tasks' { $t = Get-WindowText; $t -match 'First task' -and $t -match 'Second task' }
+  Save-Shot 'ready'
 
   $player = Start-Process $game '-n 600 127.0.0.1' -PassThru -WindowStyle Hidden
   Wait-For 'a game pauses the models' { (Get-Calls) -eq 'start resume pause' } 5
+  Save-Shot 'game'
   Stop-Process -Id $player.Id -Force
   Send-Task '{"id":"1","state":"done"}'
   Send-Task '{"id":"2","state":"done"}'
   Wait-For 'finished tasks leave the list' { (Get-WindowText) -notmatch 'task' }
   Wait-For 'the models return after the game' { (Get-Calls) -eq 'start resume pause resume' }
+
+  if ($Exe) {
+    Wait-For 'the window has its own title bar style' { -not ([E2e.Win]::GetWindowLong((Get-Process -Id $manager.Id).MainWindowHandle, -16) -band 0x10000) } 5
+    Push-Button 'Освободить видеокарту'
+    Wait-For 'the button pauses the models' { (Get-Calls) -eq 'start resume pause resume pause' } 5
+    Wait-For 'the pause is saved' { (Get-Content (Join-Path $root 'run\manager.json') -Raw | ConvertFrom-Json).paused } 5
+    Save-Shot 'paused'
+    Push-Button 'Вернуть модели'
+    Wait-For 'the button returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume' } 5
+    $p = Get-Process -Id $manager.Id
+    Write-Host ('     window open: {0:N1} MB private, {1:N1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB))
+    [void][E2e.Win]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+    Wait-For 'closing the window leaves the manager running' { $q = Get-Process -Id $manager.Id; $q.MainWindowTitle -ne 'LLM Manager' -and -not $q.HasExited } 5
+    $cpu = (Get-Process -Id $manager.Id).CPU; Start-Sleep -Seconds 10; $p = Get-Process -Id $manager.Id
+    Write-Host ('     in the tray: {0:N1} MB private, {1:N1} MB working set, {2:N0} ms of CPU in 10 s' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), (($p.CPU - $cpu) * 1000))
+    $second = Start-Manager ''
+    Wait-For 'a second start opens the window of the first' { $second.HasExited -and (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' } 10
+  }
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5
@@ -75,7 +128,7 @@ try {
   Write-Host 'ok   nothing starts during a game'
   Stop-Process -Id $player.Id -Force
   Wait-For 'llama-swap starts after the game' { (Get-Calls) -eq 'start resume' }
-  if (Select-String -Path (Join-Path $root 'logs\manager.log') -Pattern 'view:' -Quiet) { throw 'the window reported errors' }
+  if (Select-String -Path (Join-Path $root 'logs\manager.log') -Pattern 'view:', 'panic', 'Сторож', 'could not' -Encoding UTF8 -Quiet) { throw 'the window reported errors' }
   $ok = $true
 } finally {
   foreach ($p in $player, $manager) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
