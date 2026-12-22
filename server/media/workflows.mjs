@@ -298,9 +298,9 @@ function model3d(params, images) {
 }
 
 const KINDS = {
-  image: { make: image, other: { flux3 }, images: [0, 0], prompt: true },
+  image: { make: flux3, other: { zimage: image }, images: [0, 0], prompt: true },
   edit: { make: edit, other: { flux3 }, images: [1, 2], prompt: true },
-  video: { make: video, other: { ltx: videoLtx }, images: [0, 1], prompt: true },
+  video: { make: videoLtx, other: { wan: video }, images: [0, 1], prompt: true },
   views: { make: views, images: [1, 1], prompt: false },
   '3d': { make: model3d, other: { single: (p, images) => model3d({ ...p, single: true }, images) }, images: [1, 4], prompt: false },
 };

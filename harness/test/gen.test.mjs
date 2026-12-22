@@ -55,14 +55,14 @@ const out = (n) => path.join(tmp, n);
 
 test('every kind builds a graph and brings its file back', async () => {
   for (const [args, ext, by, model] of [
-    [['image', 'a red cube'], '.png', 'SaveImage', 'Z-Image-Turbo'],
+    [['image', 'a red cube'], '.png', 'SaveImage', 'FLUX 3 Klein'],
     [['edit', 'make it blue', picture, picture], '.png', 'SaveImage', 'FLUX.2 Klein 4B'],
-    [['video', 'a cat runs', '--seconds', '2'], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
-    [['video', 'it moves', '--image', picture], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
-    [['image', 'a red cube', '--model', 'flux3'], '.png', 'SaveImage', 'FLUX 3 Klein'],
+    [['video', 'a cat runs', '--seconds', '2', '--model', 'wan'], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
+    [['video', 'it moves', '--image', picture, '--model', 'wan'], '.mp4', 'SaveVideo', 'Wan 2.2 14B'],
+    [['image', 'a red cube', '--model', 'zimage'], '.png', 'SaveImage', 'Z-Image-Turbo'],
     [['edit', 'make it blue', picture, picture, '--model', 'flux3'], '.png', 'SaveImage', 'FLUX 3 Klein'],
-    [['video', 'a cat runs', '--model', 'ltx', '--seconds', '10'], '.mp4', 'SaveVideo', 'LTX-2.5'],
-    [['video', 'it moves', '--model', 'ltx', '--image', picture], '.mp4', 'SaveVideo', 'LTX-2.5'],
+    [['video', 'a cat runs', '--seconds', '10'], '.mp4', 'SaveVideo', 'LTX-2.5'],
+    [['video', 'it moves', '--image', picture], '.mp4', 'SaveVideo', 'LTX-2.5'],
     [['views', picture], '.png', 'SaveImage', 'FLUX.2 Klein 4B'],
     [['3d', picture, '--object', 'car', '--front', 'bumper'], '.glb', 'Save3DAdvanced', 'Pixal3D'],
     [['3d', picture, picture, picture, picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
