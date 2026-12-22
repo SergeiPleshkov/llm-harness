@@ -19,7 +19,7 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **`shunt`**: big reads (files over ~100 KB, many files, long logs, screenshots) go to Qwen, which answers with
   `path:line` citations, so the raw content never fills Claude's context. A Read hook nudges Claude to use it.
 - **`gen`**: pictures, picture edits, short videos and textured 3D models from the same GPU, by a request to Claude Code or
-  from a terminal. Optional, needs about 110 GB for ComfyUI and the models.
+  from a terminal. Optional, needs about 165 GB for ComfyUI and the models.
 - **Status line**: `[Opus …] · repo · ctx 12% · ● Qwen` shows whether the local model is available.
 - **`ask`**: one-shot questions to the local model from any terminal, falls back to Claude Haiku.
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
@@ -177,16 +177,22 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
 1. Unpack `ComfyUI_windows_portable_nvidia.7z` from the [ComfyUI releases](https://github.com/Comfy-Org/ComfyUI/releases)
    (0.49.0 is tested) into `C:\llm\comfy`.
 2. Put the files listed under `FILES` in [workflows.mjs](server/media/workflows.mjs) into
-   `C:\llm\comfy\ComfyUI_windows_portable\ComfyUI\models\<folder>`. All of them are on Hugging Face without a login:
-   Comfy-Org (Z-Image-Turbo, Wan 2.2, Pixal3D, MoGe, BiRefNet, FLUX.2 VAE) and black-forest-labs/FLUX.2-klein-4b-fp8.
+   `C:\llm\comfy\ComfyUI_windows_portable\ComfyUI\models\<folder>`. They are on Hugging Face.
+   Without a login: Comfy-Org (Z-Image-Turbo, Wan 2.2, Pixal3D, MoGe, BiRefNet, FLUX.2 VAE) and
+   black-forest-labs/FLUX.2-klein-4b-fp8. After signing in and accepting the license on the page of the model:
+   [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5), whose license page also allows Lightricks to use your
+   contact details for advertising, and
+   [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy).
 3. Restart LLM Manager. It adds the model `media` to llama-swap when that folder exists.
 
 | Task | Model | License |
 |---|---|---|
-| pictures | Z-Image-Turbo | Apache 2.0 |
+| pictures | FLUX 3 Klein | FLUX Kommunity License: private use; pictures may be sold below $5M yearly revenue, after a check |
+| pictures, `--model zimage` | Z-Image-Turbo | Apache 2.0 |
 | picture edits | FLUX.2 Klein 4B | Apache 2.0 |
-| videos | Wan 2.2 14B with the 4-step LoRA | Apache 2.0 |
-| 3D | Pixal3D | MIT, its DINOv3 encoder has its own license |
+| videos with sound | LTX-2.5 | LTX-2.x Community License: free below $10M yearly revenue; published videos must be marked as made by AI |
+| videos, `--model wan` | Wan 2.2 14B with the 4-step LoRA | Apache 2.0 |
+| 3D | Pixal3D, from four views that FLUX.2 Klein 4B draws | MIT, its DINOv3 encoder has its own license |
 
 Only these fixed workflows are reachable from the network. ComfyUI itself listens on 127.0.0.1, without custom nodes.
 
