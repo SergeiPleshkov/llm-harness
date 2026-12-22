@@ -1,23 +1,96 @@
-//! Receives what qexec says about its tasks, on this PC or on the laptop: `POST /tasks` with the API key and a small JSON
-//! body. Listens on 127.0.0.1; "tailscale serve" passes the laptop's posts.
+//! What other machines may ask, on the port after llama-swap's. Listens on 127.0.0.1; "tailscale serve" passes the
+//! laptop's requests. With the API key:
+//!   - `POST /tasks`: what qexec and gen say about their tasks;
+//!   - `GET /state`: what the window shows, `GET /state?open` while the laptop's window is open;
+//!   - `POST /action`: `pause`, `resume` or `retry`, the button of the laptop's window.
+//!
+//! Without the key: `GET /hello`, by which a laptop finds this PC, and `POST /pair`. That one shows a question in the
+//! window here, and the laptop gets the key only after the user has agreed.
 
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const MAX_HEAD: u64 = 8192;
 const MAX_BODY: usize = 4096;
 const MAX_CLIENTS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// A laptop asks every second or two; one that stopped asking has given up.
+const PAIR_SILENCE: Duration = Duration::from_secs(10);
+const WATCH_SILENCE: Duration = Duration::from_secs(8);
+/// A web page cannot send this header to another address, so it cannot make the question appear.
+pub const PAIR_HEADER: &str = "x-llm-harness";
 
-/// The bodies of accepted posts, in order. Listens until the process ends.
-pub fn start(port: u16, key: &str) -> std::io::Result<Receiver<String>> {
+#[derive(Debug, PartialEq)]
+pub enum Post {
+    Task(String),
+    Pause(bool),
+    Retry,
+}
+
+struct Pairing {
+    id: String,
+    name: String,
+    seen: Instant,
+    answer: Option<bool>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: String,
+    watched: Option<Instant>,
+    pairing: Option<Pairing>,
+}
+
+pub struct Inbox {
+    pub posts: Receiver<Post>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Inbox {
+    pub fn publish(&self, state: String) {
+        lock(&self.shared).state = state;
+    }
+
+    /// Is the window open on a laptop?
+    pub fn watched(&self) -> bool {
+        lock(&self.shared).watched.is_some_and(|at| at.elapsed() < WATCH_SILENCE)
+    }
+
+    /// The laptop that waits for an answer: its name and the code it shows.
+    pub fn pairing(&self) -> Option<(String, String)> {
+        let shared = lock(&self.shared);
+        let pairing = shared.pairing.as_ref().filter(|p| p.answer.is_none() && p.seen.elapsed() < PAIR_SILENCE)?;
+        Some((pairing.name.clone(), pair_code(&pairing.id)))
+    }
+
+    /// `code` is the one the user saw: another laptop may have taken the place since.
+    pub fn answer_pairing(&self, code: &str, accept: bool) {
+        if let Some(pairing) = lock(&self.shared).pairing.as_mut().filter(|p| pair_code(&p.id) == code) {
+            pairing.answer = Some(accept);
+        }
+    }
+}
+
+/// Four digits both sides show, so that the user agrees to the right laptop.
+pub fn pair_code(id: &str) -> String {
+    format!("{:04}", u32::from_str_radix(id.get(..8).unwrap_or_default(), 16).unwrap_or_default() % 10000)
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Listens until the process ends.
+pub fn start(port: u16, key: &str) -> std::io::Result<Inbox> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-    let (tx, rx) = sync_channel(200);
-    let authorization = format!("Bearer {key}");
+    let (tx, posts) = sync_channel(200);
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let server = Arc::new(Server { key: key.to_owned(), posts: tx, shared: shared.clone() });
     let clients = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -29,14 +102,14 @@ pub fn start(port: u16, key: &str) -> std::io::Result<Receiver<String>> {
                 continue;
             }
             clients.fetch_add(1, Ordering::Relaxed);
-            let (tx, authorization, clients) = (tx.clone(), authorization.clone(), clients.clone());
+            let (server, clients) = (server.clone(), clients.clone());
             std::thread::spawn(move || {
-                let _ = serve(stream, &authorization, &tx); // a broken request is the client's problem
+                let _ = server.serve(stream); // a broken request is the client's problem
                 clients.fetch_sub(1, Ordering::Relaxed);
             });
         }
     });
-    Ok(rx)
+    Ok(Inbox { posts, shared })
 }
 
 /// One limit for the whole request: a client that sends a byte at a time must not hold its place.
@@ -56,24 +129,101 @@ impl Read for Timed {
     }
 }
 
-fn serve(mut stream: TcpStream, authorization: &str, posts: &SyncSender<String>) -> std::io::Result<()> {
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    let mut reader = BufReader::new(Timed { stream: stream.try_clone()?, until: Instant::now() + TIMEOUT });
-    let status = match read_post(&mut reader, authorization)? {
-        Ok(body) => {
-            let _ = posts.try_send(body); // full: nobody has read the posts for a long time
-            "204 No Content"
-        }
-        Err(status) => status,
-    };
-    stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())?;
-    // Closing with unread data would reset the connection, and the client might lose the answer.
-    stream.shutdown(std::net::Shutdown::Write)?;
-    std::io::copy(&mut reader.take(65536), &mut std::io::sink())?;
-    Ok(())
+struct Request {
+    line: String,
+    authorization: String,
+    pair_header: bool,
+    body: String,
 }
 
-fn read_post(reader: &mut impl BufRead, authorization: &str) -> std::io::Result<Result<String, &'static str>> {
+struct Server {
+    key: String,
+    posts: SyncSender<Post>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Server {
+    fn serve(&self, mut stream: TcpStream) -> std::io::Result<()> {
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let mut reader = BufReader::new(Timed { stream: stream.try_clone()?, until: Instant::now() + TIMEOUT });
+        let (status, body) = match read_request(&mut reader)? {
+            Some(request) => self.answer(&request),
+            None => ("400 Bad Request", String::new()),
+        };
+        let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        stream.write_all((head + &body).as_bytes())?;
+        // Closing with unread data would reset the connection, and the client might lose the answer.
+        stream.shutdown(std::net::Shutdown::Write)?;
+        std::io::copy(&mut reader.take(65536), &mut std::io::sink())?;
+        Ok(())
+    }
+
+    fn answer(&self, request: &Request) -> (&'static str, String) {
+        const BAD: &str = "400 Bad Request";
+        let line = request.line.as_str();
+        let is = |start: &str| line.starts_with(start);
+        if is("GET /hello ") {
+            return ("200 OK", json!({ "app": "llm-manager", "version": env!("CARGO_PKG_VERSION") }).to_string());
+        }
+        if is("POST /pair ") {
+            return if request.pair_header { self.pair(&request.body) } else { (BAD, String::new()) };
+        }
+        if !same(&request.authorization, &format!("Bearer {}", self.key)) {
+            return ("401 Unauthorized", String::new());
+        }
+        if is("GET /state ") || is("GET /state?open ") {
+            let mut shared = lock(&self.shared);
+            if is("GET /state?open ") {
+                shared.watched = Some(Instant::now());
+            }
+            return ("200 OK", shared.state.clone());
+        }
+        let post = match request.body.as_str() {
+            "" => return (BAD, String::new()),
+            body if is("POST /tasks ") => Post::Task(body.to_owned()),
+            "pause" if is("POST /action ") => Post::Pause(true),
+            "resume" if is("POST /action ") => Post::Pause(false),
+            "retry" if is("POST /action ") => Post::Retry,
+            _ => return (BAD, String::new()),
+        };
+        let _ = self.posts.try_send(post); // full: nobody has read the posts for a long time
+        ("204 No Content", String::new())
+    }
+
+    fn pair(&self, body: &str) -> (&'static str, String) {
+        let body = serde_json::from_str::<Value>(body).unwrap_or_default();
+        let id = body["id"].as_str().unwrap_or_default();
+        let name: String = body["name"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(40).collect();
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || name.trim().is_empty() {
+            return ("400 Bad Request", String::new());
+        }
+        let shared = &mut *lock(&self.shared);
+        if shared.pairing.as_ref().is_some_and(|p| p.seen.elapsed() >= PAIR_SILENCE) {
+            shared.pairing = None;
+        }
+        match &mut shared.pairing {
+            Some(p) if p.id != id => ("409 Conflict", String::new()),
+            Some(p) => {
+                p.seen = Instant::now();
+                match p.answer {
+                    None => ("202 Accepted", String::new()),
+                    Some(false) => ("403 Forbidden", String::new()),
+                    Some(true) => {
+                        shared.pairing = None; // the key is given once
+                        ("200 OK", json!({ "key": self.key }).to_string())
+                    }
+                }
+            }
+            none => {
+                *none = Some(Pairing { id: id.into(), name, seen: Instant::now(), answer: None });
+                ("202 Accepted", String::new())
+            }
+        }
+    }
+}
+
+/// None: a request that cannot be right.
+fn read_request(reader: &mut impl BufRead) -> std::io::Result<Option<Request>> {
     let mut head = reader.by_ref().take(MAX_HEAD);
     let mut line = || -> std::io::Result<String> {
         let mut line = Vec::new();
@@ -83,8 +233,8 @@ fn read_post(reader: &mut impl BufRead, authorization: &str) -> std::io::Result<
         }
         Ok(String::from_utf8_lossy(&line).trim_end().to_owned())
     };
-    let request = line()?;
-    let (mut allowed, mut length) = (false, None);
+    let mut request = Request { line: line()?, authorization: String::new(), pair_header: false, body: String::new() };
+    let mut length = Some(0);
     loop {
         let header = line()?;
         if header.is_empty() {
@@ -92,19 +242,18 @@ fn read_post(reader: &mut impl BufRead, authorization: &str) -> std::io::Result<
         }
         let Some((name, value)) = header.split_once(':') else { continue };
         match name.trim().to_ascii_lowercase().as_str() {
-            "authorization" => allowed = same(value.trim(), authorization),
+            "authorization" => request.authorization = value.trim().to_owned(),
             "content-length" => length = value.trim().parse::<usize>().ok(),
+            PAIR_HEADER => request.pair_header = true,
             _ => {}
         }
     }
-    if !allowed {
-        return Ok(Err("401 Unauthorized"));
-    }
-    let length = length.filter(|n| (1..=MAX_BODY).contains(n));
-    let (true, Some(length)) = (request.starts_with("POST /tasks "), length) else { return Ok(Err("400 Bad Request")) };
+    let Some(length) = length.filter(|n| *n <= MAX_BODY) else { return Ok(None) };
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    Ok(String::from_utf8(body).map_err(|_| "400 Bad Request"))
+    let Ok(body) = String::from_utf8(body) else { return Ok(None) };
+    request.body = body;
+    Ok(Some(request))
 }
 
 /// Takes the same time wherever the first difference is.
@@ -116,21 +265,53 @@ fn same(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn send(port: u16, request: &str, headers: &str, body: &str) -> (String, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!("{request} HTTP/1.1\r\nHost: x\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+        s.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        (answer[9..12].to_owned(), answer.split_once("\r\n\r\n").unwrap().1.to_owned())
+    }
+    const KEY: &str = "Authorization: Bearer k\r\n";
+
     #[test]
-    fn accepts_only_posts_with_the_key() {
-        let posts = start(18091, "k").unwrap();
-        let send = |key: &str, path: &str, body: &str| {
-            let mut s = TcpStream::connect(("127.0.0.1", 18091)).unwrap();
-            let request = format!("POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-            s.write_all(request.as_bytes()).unwrap();
-            let mut answer = String::new();
-            s.read_to_string(&mut answer).unwrap();
-            answer[9..12].to_owned()
-        };
-        assert_eq!(send("k", "/tasks", "{\"title\":\"Правка\"}"), "204");
-        assert_eq!(send("x", "/tasks", "{}"), "401");
-        assert_eq!(send("k", "/other", "{}"), "400");
-        assert_eq!(send("k", "/tasks", &"x".repeat(5000)), "400");
-        assert_eq!(posts.try_iter().collect::<Vec<_>>(), ["{\"title\":\"Правка\"}"]);
+    fn accepts_only_requests_with_the_key() {
+        let inbox = start(18091, "k").unwrap();
+        inbox.publish("{\"state\":\"ready\"}".into());
+        let status = |request: &str, headers: &str, body: &str| send(18091, request, headers, body).0;
+        assert_eq!(status("POST /tasks", KEY, "{\"title\":\"Правка\"}"), "204");
+        assert_eq!(status("POST /tasks", "Authorization: Bearer x\r\n", "{}"), "401");
+        assert_eq!(status("POST /other", KEY, "{}"), "400");
+        assert_eq!(status("POST /tasks", KEY, &"x".repeat(5000)), "400");
+        assert_eq!(status("POST /action", "", "pause"), "401");
+        assert_eq!(status("POST /action", KEY, "pause"), "204");
+        assert_eq!(status("POST /action", KEY, "explode"), "400");
+        assert_eq!(status("GET /state", "", ""), "401");
+        assert_eq!(inbox.posts.try_iter().collect::<Vec<_>>(), [Post::Task("{\"title\":\"Правка\"}".into()), Post::Pause(true)]);
+        assert_eq!(send(18091, "GET /state", KEY, ""), ("200".into(), "{\"state\":\"ready\"}".into()));
+        assert!(!inbox.watched());
+        send(18091, "GET /state?open", KEY, "");
+        assert!(inbox.watched());
+    }
+
+    #[test]
+    fn gives_the_key_only_after_the_answer() {
+        let inbox = start(18093, "k").unwrap();
+        let ask = |id: &str| send(18093, "POST /pair", "X-LLM-Harness: 1\r\n", &json!({ "id": id, "name": "Mac\nBook" }).to_string());
+        let (a, b) = ("0000002a".to_owned() + &"0".repeat(24), "f".repeat(32));
+        assert_eq!(send(18093, "POST /pair", "", "{}").0, "400", "a web page cannot ask");
+        assert_eq!(ask("short").0, "400");
+        assert_eq!(ask(&a).0, "202");
+        assert_eq!(inbox.pairing(), Some(("MacBook".into(), "0042".into())));
+        assert_eq!(ask(&b).0, "409", "one at a time");
+        inbox.answer_pairing("9999", true);
+        assert_eq!(ask(&a).0, "202", "an answer to another code");
+        inbox.answer_pairing("0042", true);
+        assert_eq!(inbox.pairing(), None);
+        assert_eq!(ask(&a), ("200".into(), "{\"key\":\"k\"}".into()));
+        assert_eq!(ask(&a).0, "202", "the key is given once");
+        inbox.answer_pairing("0042", false);
+        assert_eq!(ask(&a), ("403".into(), String::new()));
     }
 }

@@ -105,7 +105,7 @@ export async function gen(argv) {
     fs.writeFileSync(file, Buffer.from(f.data, 'base64'));
     return file;
   });
-  appendLog('gen.jsonl', { kind: req.kind, model: result.model, seconds: result.seconds, restarts });
+  appendLog('gen.jsonl', { kind: req.kind, title, model: result.model, seconds: result.seconds, restarts });
   return { saved, model: result.model, seed: result.seed, seconds: result.seconds };
 }
 

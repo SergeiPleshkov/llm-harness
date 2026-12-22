@@ -5,6 +5,7 @@
 //!   - While a game runs only the game's own process is checked: no GPU queries, no list of programs.
 
 use crate::core::{self, Game, GameFolder, Marks, Mode, Phase, Row, Tasks};
+use crate::inbox::{Inbox, Post};
 use crate::swap::{Job, SwapClient};
 use crate::win::{self, OwnedProcess, ProcessWatch, VideoMemory};
 use serde_json::{Value, json};
@@ -29,6 +30,8 @@ pub enum Command {
     MarkGame(String),
     MarkNotGame,
     WindowOpen(bool),
+    /// The answer to the laptop that showed this code.
+    Pair(String, bool),
     Quit,
 }
 
@@ -49,12 +52,35 @@ pub struct View {
     pub state: State,
     pub title: String,
     pub text: String,
-    pub button: &'static str,
-    pub note: &'static str,
-    pub list_title: &'static str,
+    pub button: String,
+    pub note: String,
+    pub list_title: String,
     pub rows: Vec<Row>,
     /// Paths of programs that can be marked as games.
     pub programs: Vec<String>,
+    /// A laptop that asks for the key: its name and code.
+    pub pairing: Option<(String, String)>,
+}
+
+impl State {
+    pub const ALL: [(State, &str); 7] = [
+        (State::Free, "free"),
+        (State::Loading, "loading"),
+        (State::Ready, "ready"),
+        (State::Game, "game"),
+        (State::Cooldown, "cooldown"),
+        (State::Paused, "paused"),
+        (State::Fault, "fault"),
+    ];
+}
+
+impl View {
+    /// For the window on a laptop.
+    fn to_json(&self) -> String {
+        let state = State::ALL.iter().find(|(state, _)| *state == self.state).map(|(_, name)| *name);
+        let rows: Vec<_> = self.rows.iter().map(|r| json!([r.name, r.status])).collect();
+        json!({ "state": state, "title": self.title, "text": self.text, "button": self.button, "note": self.note, "listTitle": self.list_title, "rows": rows }).to_string()
+    }
 }
 
 struct Suspect {
@@ -87,7 +113,7 @@ pub struct Watcher {
     cooldown: Duration,
     swap: Option<Swap>,
     fault: Option<String>,
-    posts: Option<Receiver<String>>,
+    inbox: Option<Inbox>,
     tasks: Tasks,
     window_open: bool,
     memory: Option<VideoMemory>,
@@ -115,7 +141,7 @@ impl Watcher {
             cooldown: Duration::from_secs(120), // a game that restarts must not meet a loading model
             swap: None,
             fault: None,
-            posts: None,
+            inbox: None,
             tasks: Tasks::default(),
             window_open: false,
             memory: None,
@@ -143,6 +169,9 @@ impl Watcher {
                 self.set_fault(format!("Сторож остановил модели из-за ошибки: {e}"));
             }
             let view = self.view(Instant::now());
+            if let Some(inbox) = &self.inbox {
+                inbox.publish(view.to_json());
+            }
             if shown.as_ref() != Some(&view) {
                 publish(view.clone());
                 shown = Some(view);
@@ -174,8 +203,13 @@ impl Watcher {
         }
         self.sync_swap(now);
         self.read_swap_events(now);
-        for post in self.posts.iter().flat_map(Receiver::try_iter) {
-            self.tasks.post(&post, now);
+        for post in self.inbox.iter().flat_map(|i| i.posts.try_iter()).collect::<Vec<_>>() {
+            match post {
+                Post::Task(task) => self.tasks.post(&task, now),
+                Post::Pause(paused) => self.set_manual(paused),
+                Post::Retry if self.fault.is_some() => self.execute(Command::MainButton),
+                _ => {}
+            }
         }
         self.tasks.drop_silent(now);
         self.update_memory();
@@ -193,11 +227,7 @@ impl Watcher {
                 }
                 self.fault = None;
             }
-            Command::MainButton => {
-                self.mode.manual = !self.mode.manual;
-                self.log(&format!("manual pause: {}", self.mode.manual));
-                self.save_user();
-            }
+            Command::MainButton => self.set_manual(!self.mode.manual),
             Command::MarkGame(path) => {
                 self.log(&format!("marked as a game: {path}"));
                 self.marks.set(&path, true);
@@ -215,7 +245,21 @@ impl Watcher {
                 self.window_open = open;
                 self.memory_text.clear();
             }
+            Command::Pair(code, accept) => {
+                self.log(&format!("a laptop asked for the key: {}", if accept { "accepted" } else { "refused" }));
+                if let Some(inbox) = &self.inbox {
+                    inbox.answer_pairing(&code, accept);
+                }
+            }
             Command::Quit => {}
+        }
+    }
+
+    fn set_manual(&mut self, paused: bool) {
+        if self.mode.manual != paused {
+            self.mode.manual = paused;
+            self.log(&format!("manual pause: {paused}"));
+            self.save_user();
         }
     }
 
@@ -287,11 +331,11 @@ impl Watcher {
             self.cooldown = Duration::from_secs(seconds);
         }
         // The list is a convenience: without it models and games work as usual, so a failure is only logged.
-        if self.posts.is_none()
+        if self.inbox.is_none()
             && let (Ok(port), Ok(key)) = (core::port(cfg), read_key(cfg))
         {
             match crate::inbox::start(port + 1, &key) {
-                Ok(posts) => self.posts = Some(posts),
+                Ok(inbox) => self.inbox = Some(inbox),
                 Err(e) => self.log(&format!("no task list, port {}: {e}", port + 1)),
             }
         }
@@ -429,7 +473,8 @@ impl Watcher {
     // --- view -------------------------------------------------------------------------------------------------------
 
     fn update_memory(&mut self) {
-        if !self.window_open || !self.mode.models_allowed() {
+        let window_open = self.window_open || self.inbox.as_ref().is_some_and(Inbox::watched);
+        if !window_open || !self.mode.models_allowed() {
             self.memory = None;
             self.memory_text.clear();
             return;
@@ -487,8 +532,10 @@ impl Watcher {
                 }
             }
         };
-        let list_title = if allowed { "Задачи" } else { "Ждут" };
-        View { state, title, text, button, note, list_title, rows, programs: self.programs.clone() }
+        let list_title = if allowed { "Задачи" } else { "Ждут" }.into();
+        // No window may open over a game: the question waits until it is closed.
+        let pairing = self.inbox.as_ref().filter(|_| state != State::Game).and_then(Inbox::pairing);
+        View { state, title, text, button: button.into(), note: note.into(), list_title, rows, programs: self.programs.clone(), pairing }
     }
 
     // --- files ------------------------------------------------------------------------------------------------------

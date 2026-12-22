@@ -50,10 +50,38 @@ jobs:
           path: |
             manager/target/release/llm-manager.exe
             shots
-  # server/install-shortcuts.ps1 downloads the program from the latest release. A new version in Cargo.toml makes one.
+  mac-app:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            manager/target
+          key: mac-${{ hashFiles('manager/Cargo.lock') }}
+      - run: cargo test --release --locked
+        working-directory: manager
+      - run: cargo build --release --locked
+        working-directory: manager
+      - run: sh manager/bundle-mac.sh
+      - run: node manager/test-mac.mjs shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: llm-manager-mac
+          path: |
+            manager/target/llm-manager-mac.zip
+            shots
+  # client/install.sh and server/install-shortcuts.ps1 download the program from the latest release. A new version in Cargo.toml makes one.
   release:
     if: github.ref == 'refs/heads/main'
-    needs: [harness, manager, native-manager]
+    needs: [harness, manager, native-manager, mac-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -63,9 +91,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: llm-manager, path: built }
+      - uses: actions/download-artifact@v4
+        with: { name: llm-manager-mac, path: built-mac }
       - run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' manager/Cargo.toml | head -1)
           tag="manager-v$version"
           if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already released"; exit 0; fi
-          gh release create "$tag" built/manager/target/release/llm-manager.exe --target "$GITHUB_SHA" \
+          gh release create "$tag" built/manager/target/release/llm-manager.exe built-mac/manager/target/llm-manager-mac.zip --target "$GITHUB_SHA" \
             --title "LLM Manager $version" --notes "Built from $GITHUB_SHA by GitHub Actions."

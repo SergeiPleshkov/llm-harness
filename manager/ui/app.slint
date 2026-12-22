@@ -3,6 +3,33 @@ import { ScrollView } from "std-widgets.slint";
 export struct TaskRow { name: string, status: string }
 export struct Program { name: string, path: string }
 
+component BigButton inherits Rectangle {
+    in property <string> text;
+    in property <color> base;
+    in property <color> text-color: white;
+    callback clicked();
+
+    height: 48px;
+    background: touch.pressed ? base.darker(20%) : touch.has-hover ? base.brighter(15%) : base;
+    animate background { duration: 100ms; }
+    border-radius: 8px;
+    border-width: focus.has-focus && focus.by-keyboard ? 2px : 0px;
+    border-color: #E5EAF2;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    focus := FocusScope {
+        private property <bool> by-keyboard;
+        focus-changed-event(reason) => { self.by-keyboard = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text { text: root.text; color: root.text-color; font-size: 15px; font-weight: 600; accessible-role: none; }
+}
+
 export component MainWindow inherits Window {
     in property <color> state-color: #64748B;
     in property <string> status-title;
@@ -12,12 +39,23 @@ export component MainWindow inherits Window {
     in property <string> note;
     in property <string> list-title;
     in property <[TaskRow]> tasks;
+    in property <string> second-button-text;
     callback button-clicked();
+    callback second-button-clicked();
+    // On the laptop the window hangs under the icon in the menu bar and has a menu of its own.
+    in property <bool> popover;
+    in property <string> font: "Segoe UI";
+    in property <bool> at-login;
+    callback toggle-at-login();
+    callback quit();
+    callback escape();
 
     title: "LLM Manager";
+    no-frame: root.popover;
+    always-on-top: root.popover;
     icon: @image-url("llm-manager.png");
     background: #0B1220;
-    default-font-family: "Segoe UI";
+    default-font-family: root.font;
     default-font-size: 14px;
     preferred-width: 400px;
     preferred-height: 440px;
@@ -35,6 +73,31 @@ export component MainWindow inherits Window {
                 Rectangle { width: 12px; height: 12px; border-radius: 6px; background: root.state-color; animate background { duration: 200ms; } }
             }
             Text { text: root.status-title; color: #E5EAF2; font-size: 24px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+            if root.popover: Rectangle {
+                width: 32px;
+                border-radius: 6px;
+                background: more.has-hover ? #1D2A40 : transparent;
+                accessible-role: button;
+                accessible-label: "Меню";
+                accessible-action-default => { menu.show({ x: 0px, y: self.height }); }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    for _ in 3: VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 4px; height: 4px; border-radius: 2px; background: #91A8C4; }
+                    }
+                }
+                menu := ContextMenuArea {
+                    enabled: false;  // opens by the button only
+                    Menu {
+                        MenuItem { title: "Запускать при входе"; checkable: true; checked: root.at-login; activated => { root.toggle-at-login(); } }
+                        MenuSeparator { }
+                        MenuItem { title: "Выход"; activated => { root.quit(); } }
+                    }
+                }
+                more := TouchArea { clicked => { menu.show({ x: 0px, y: self.height }); } }
+            }
         }
         Rectangle { height: 8px; }
         Text { text: root.status-text; color: #A9B7CA; wrap: word-wrap; }
@@ -66,32 +129,30 @@ export component MainWindow inherits Window {
         }
         Rectangle { height: 14px; }
 
-        Rectangle {
+        if root.button-text == "": Rectangle {
             height: 48px;
-            if root.button-text == "": Text { text: root.note; color: #A9B7CA; }
-            if root.button-text != "": Rectangle {
-                private property <color> base: root.paused ? #159447 : #2563A8;
-                background: touch.pressed ? base.darker(20%) : touch.has-hover ? base.brighter(15%) : base;
-                animate background { duration: 100ms; }
-                border-radius: 8px;
-                border-width: focus.has-focus && focus.by-keyboard ? 2px : 0px;
-                border-color: #E5EAF2;
-                accessible-role: button;
-                accessible-label: root.button-text;
-                accessible-action-default => { root.button-clicked(); }
-                focus := FocusScope {
-                    private property <bool> by-keyboard;
-                    focus-changed-event(reason) => { self.by-keyboard = reason == FocusReason.tab-navigation; }
-                    key-pressed(event) => {
-                        if (event.text == Key.Return || event.text == Key.Space) { root.button-clicked(); return accept; }
-                        reject
-                    }
-                }
-                touch := TouchArea { mouse-cursor: pointer; clicked => { root.button-clicked(); } }
-                Text { text: root.button-text; color: white; font-size: 15px; font-weight: 600; accessible-role: none; }
-            }
+            Text { text: root.note; color: #A9B7CA; }
         }
+        if root.button-text != "": BigButton { text: root.button-text; base: root.paused ? #159447 : #2563A8; clicked => { root.button-clicked(); } }
+        if root.second-button-text != "": Rectangle { height: 8px; }
+        if root.second-button-text != "": BigButton { text: root.second-button-text; base: #1D2A40; text-color: #A9B7CA; clicked => { root.second-button-clicked(); } }
     }
+    if root.popover: FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(event) => { if (event.text == Key.Escape) { root.escape(); return accept; } reject }
+    }
+}
+
+/// Without a menu, so that a click on it opens the window: on macOS a menu would take the click.
+export component MenuBarIcon inherits SystemTrayIcon {
+    in property <image> state-icon;
+    in property <string> hint;
+    callback open();
+    icon: root.state-icon;
+    tooltip: root.hint;
+    clicked => { root.open(); }
 }
 
 export component Tray inherits SystemTrayIcon {

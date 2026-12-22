@@ -1,0 +1,76 @@
+// Runs the real LLM Manager.app against a stand-in for the desktop: a new laptop is found, connected and set up, then the
+// state is shown and the button works. Needs a disposable Mac (CI): it installs into ~/.claude, ~/.llm-harness and the
+// Keychain, and puts a stand-in for tailscale into /usr/local/bin.  node test-mac.mjs <folder for pictures>
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+if (!process.env.CI) { console.log('only for CI, skipped'); process.exit(0); }
+const shots = path.resolve(process.argv[2] ?? 'shots');
+const home = path.join(os.homedir(), '.llm-harness');
+const KEY = 'e2e-Key_1';
+fs.mkdirSync(shots, { recursive: true });
+const status = { Peer: { a: { HostName: 'pc', OS: 'windows', Online: true, TailscaleIPs: ['127.0.0.1'] } } };
+execFileSync('sudo', ['sh', '-c', 'mkdir -p /usr/local/bin && cat > /usr/local/bin/tailscale && chmod 755 /usr/local/bin/tailscale'], { input: `#!/bin/sh\necho '${JSON.stringify(status)}'\n` });
+
+let accept = false, pairName = null, paused = false, opened = 0;
+const actions = [];
+const state = () => JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
+  button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows: [['Правка парсера логов', 'идёт 3 мин'], ['Тесты для конфигурации', 'следующая']] });
+http.createServer(async (req, res) => {
+  let body = '';
+  for await (const c of req) body += c;
+  const answer = (code, text = '') => { res.writeHead(code); res.end(text); };
+  if (req.url === '/hello') return answer(200, '{"app":"llm-manager"}');
+  if (req.url === '/pair') { pairName = JSON.parse(body).name; return accept ? answer(200, JSON.stringify({ key: KEY })) : answer(202); }
+  if (req.headers.authorization !== `Bearer ${KEY}`) return answer(401);
+  if (req.url.startsWith('/state')) { if (req.url.endsWith('?open')) opened++; return answer(200, state()); }
+  if (req.url === '/action') { actions.push(body); paused = body === 'pause'; return answer(204); }
+  answer(400);
+}).listen(8081, '127.0.0.1');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(what, test, seconds = 20) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(200)) if (await test()) { console.log(`ok   ${what}`); return; }
+  shot('timeout');
+  throw new Error(`timed out: ${what}`);
+}
+const shot = (name) => spawnSync('screencapture', ['-x', path.join(shots, `${name}.png`)]);
+const script = (text) => spawnSync('osascript', ['-e', `tell application "System Events" to tell process "llm-manager" to ${text}`], { encoding: 'utf8', timeout: 20000 });
+const press = (name) => { const r = script(`click (first button of window 1 whose name is "${name}" or description is "${name}")`); if (r.status) console.log(`     ${name}: ${r.stderr.trim()}`); return r.status === 0; };
+
+const zip = path.resolve(import.meta.dirname, 'target/llm-manager-mac.zip');
+console.log(execFileSync('sh', [path.resolve(import.meta.dirname, '../client/install.sh')], { encoding: 'utf8', env: { ...process.env, LLM_MANAGER_ZIP: zip } }));
+try {
+  await sleep(5000);
+  shot('1-found');
+  console.log(script('get entire contents of window 1').stdout);
+  await waitFor('the button connects', async () => { if (!pairName) press('Подключить'); await sleep(1500); return pairName; }, 40);
+  shot('2-pairing');
+  accept = true;
+  await waitFor('the key is in the Keychain', () => spawnSync('sh', ['-c', 'security find-generic-password -a "$USER" -s llm-harness -w'], { encoding: 'utf8' }).stdout.trim() === KEY);
+  await waitFor('ask is installed', () => fs.existsSync(path.join(os.homedir(), '.local/bin/ask')), 120);
+  const settings = fs.readFileSync(path.join(os.homedir(), '.claude/settings.json'), 'utf8');
+  if (!settings.includes('LLM Manager.app/Contents/Resources/harness/harness/hooks/session-start.mjs')) throw new Error('the hooks are not installed');
+  const cfg = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
+  if (cfg.endpoints[0].url !== 'http://127.0.0.1:8080') throw new Error('a wrong endpoint');
+  console.log('ok   Claude Code is set up');
+  await sleep(3000);
+  shot('3-done');
+  await waitFor('the state of the desktop is shown', async () => { if (!opened) press('Готово'); await sleep(1500); return opened; });
+  await sleep(2500);
+  shot('4-state');
+  await waitFor('the button pauses the models', async () => { if (!actions.length) press('Освободить видеокарту'); await sleep(1500); return actions[0] === 'pause'; });
+  await sleep(2500);
+  shot('5-paused');
+  if (!fs.existsSync(path.join(os.homedir(), 'Library/LaunchAgents/io.github.sergeipleshkov.llm-manager.plist'))) throw new Error('no start at login');
+  fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
+  fs.appendFileSync(path.join(home, 'logs/delegations.jsonl'), '{"title":"Правка парсера логов","verifyPassed":true,"files":4,"added":120,"deleted":35}\n');
+  await sleep(3500);
+  shot('6-notification');
+  const ps = execFileSync('sh', ['-c', 'ps -o rss=,time= -p $(pgrep -x llm-manager)'], { encoding: 'utf8' }).trim();
+  console.log(`     memory (KB) and CPU time: ${ps}`);
+  process.exit(0);
+} catch (e) { console.error(e.message); process.exit(1); }

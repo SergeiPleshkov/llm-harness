@@ -106,6 +106,19 @@ try {
     Save-Shot 'paused'
     Push-Button 'Вернуть модели'
     Wait-For 'the button returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume' } 5
+    $auth = @{ Authorization = 'Bearer e2e-key' }
+    $u = 'http://127.0.0.1:18081'
+    Invoke-WebRequest "$u/action" -Method Post -Body 'pause' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
+    Wait-For 'the laptop pauses the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause' } 5
+    Wait-For 'the laptop sees the state' { (Invoke-RestMethod "$u/state" -Headers $auth -TimeoutSec 5).state -eq 'paused' } 5
+    Invoke-WebRequest "$u/action" -Method Post -Body 'resume' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
+    Wait-For 'the laptop returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause resume' } 5
+    $ask = { Invoke-WebRequest "$u/pair" -Method Post -Body '{"id":"0000002a000000000000000000000000","name":"MacBook"}' -Headers @{ 'X-LLM-Harness' = '1' } -UseBasicParsing -TimeoutSec 5 }
+    Wait-For 'a new laptop has to be accepted' { $r = & $ask; $r.StatusCode -eq 202 -and (Get-WindowText) -match 'MacBook' } 8
+    Start-Sleep -Milliseconds 1200
+    Save-Shot 'pairing'
+    Push-Button 'Подключить'
+    Wait-For 'the accepted laptop gets the key' { $r = & $ask; $r.StatusCode -eq 200 -and $r.Content -match 'e2e-key' } 5
     $p = Get-Process -Id $manager.Id
     Write-Host ('     window open: {0:N1} MB private, {1:N1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB))
     [void][E2e.Win]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
