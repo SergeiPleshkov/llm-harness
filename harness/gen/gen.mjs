@@ -5,7 +5,7 @@
 //   node gen.mjs video "<prompt>" [--image <first frame>] [--seconds 5] [--size 1280x720]
 //   node gen.mjs views <picture of one object>          four level views of it: front, left, back, right
 //   node gen.mjs 3d <picture of one object> | 3d <front> <left> <back> <right>
-//     both take --object "sports car" --front "front bumper" (what it is and what its front is)
+//     views takes --object "sports car" --front "front bumper" (what it is and what its front is)
 //   options: --out <file>, --seed N (the same seed repeats a result), --model <other model of that kind, see KINDS in workflows.mjs>
 // While a game runs on the desktop the job waits and starts by itself afterwards, like qexec.
 // Prints the path of the file. Exit codes: 0 done, 1 generation failed, 2 usage or input error, 3 desktop unavailable.
@@ -32,7 +32,7 @@ export function parse(argv) {
   if (!KINDS[kind] || !rest.length) throw fail(USAGE, 2);
   const req = { kind };
   let files = [];
-  if (kind === '3d' || kind === 'views') { files = rest; if (opt.object) req.prompt = opt.object; if (opt.front) req.front = opt.front; }
+  if (kind === '3d' || kind === 'views') files = rest;
   else { req.prompt = rest[0]; files = rest.slice(1); }
   if (kind === 'video' && opt.image) files = [opt.image];
   const count = { image: [0, 0], edit: [1, 2], video: [0, 1], views: [1, 1], '3d': [1, 4] }[kind];
@@ -43,6 +43,7 @@ export function parse(argv) {
     req.width = Number(m[1]); req.height = Number(m[2]);
   }
   if (opt.model) req.model = opt.model;
+  if (kind === 'views') { if (opt.object) req.prompt = opt.object; if (opt.front) req.front = opt.front; }
   for (const k of ['seed', 'seconds']) if (opt[k] !== undefined) { req[k] = Number(opt[k]); if (!Number.isFinite(req[k])) throw fail(`--${k} must be a number`, 2); }
   return { req, files, out: opt.out };
 }

@@ -196,7 +196,7 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
 | picture edits | FLUX.2 Klein 4B | Apache 2.0 |
 | videos with sound | LTX-2.5 | LTX-2.x Community License: free below $10M yearly revenue; published videos must be marked as made by AI |
 | videos, `--model wan` | Wan 2.2 14B with the 4-step LoRA | Apache 2.0 |
-| 3D | Pixal3D, from four views that FLUX.2 Klein 4B draws | MIT, its DINOv3 encoder has its own license |
+| 3D | Pixal3D; `media-server` then turns the model upright | MIT, its DINOv3 encoder has its own license |
 
 Only these fixed workflows are reachable from the network. ComfyUI itself listens on 127.0.0.1, without custom nodes.
 

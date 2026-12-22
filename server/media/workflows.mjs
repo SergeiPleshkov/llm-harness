@@ -162,29 +162,33 @@ function videoLtx({ prompt, seed, width = 1280, height = 704, seconds = 5 }, ima
 }
 
 // FLUX 3 Klein makes and edits pictures. It wants a full description of the scene; the caller writes one, so its own prompt writer is not used.
+const flux3Model = (add) => ({
+  clip: add('CLIPLoader', { clip_name: 'qwen3vl_4b_int8_convrot.safetensors', type: 'flux3', device: 'default' }),
+  vae: add('VAELoader', { vae_name: 'flux2-vae.safetensors' }),
+  unet: add('UNETLoader', { unet_name: 'flux3-image-klein-int8-convrot.safetensors', weight_dtype: 'default' }),
+});
+
+function flux3Draw(add, { clip, vae, unet }, { prompt, seed, pictures, size }) {
+  const text = add('CLIPTextEncode', { text: prompt, clip: clip() });
+  let positive = text(), negative = add('ConditioningZeroOut', { conditioning: text() })(), latent;
+  if (pictures.length) { // the result has the shape of the first picture
+    const refs = add('ReferenceMultiLatent', { positive, negative, vae: vae(), resolution: 'resize', 'resolution.megapixels': 1,
+      ...Object.fromEntries(pictures.map((p, i) => [`images.image${i}`, p])) });
+    positive = refs(0); negative = refs(1); latent = refs(2);
+  } else latent = add('EmptyFlux2LatentImage', { width: size[0], height: size[1], batch_size: 1 })();
+  const samples = add('KSampler', { model: unet(), seed, steps: 16, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive, negative, latent_image: latent, denoise: 1 });
+  return add('VAEDecode', { samples: samples(), vae: vae() })();
+}
+
 function flux3({ prompt, seed, width = 1024, height = 1024 }, images) {
   const { nodes, add } = graph();
-  const clip = add('CLIPLoader', { clip_name: 'qwen3vl_4b_int8_convrot.safetensors', type: 'flux3', device: 'default' });
-  const vae = add('VAELoader', { vae_name: 'flux2-vae.safetensors' });
-  const unet = add('UNETLoader', { unet_name: 'flux3-image-klein-int8-convrot.safetensors', weight_dtype: 'default' });
-  const text = add('CLIPTextEncode', { text: prompt, clip: clip() });
-  const nothing = add('ConditioningZeroOut', { conditioning: text() });
-  let positive = text(), negative = nothing(), latent;
-  if (images.length) {
-    const refs = add('ReferenceMultiLatent', { positive, negative, vae: vae(), resolution: 'resize', 'resolution.megapixels': 1,
-      ...Object.fromEntries(images.map((name, i) => [`images.image${i}`, add('LoadImage', { image: name })()])) });
-    positive = refs(0); negative = refs(1); latent = refs(2);
-  } else {
-    const [w, h] = fitSize(width, height, 2048 * 2048);
-    latent = add('EmptyFlux2LatentImage', { width: w, height: h, batch_size: 1 })();
-  }
-  const samples = add('KSampler', { model: unet(), seed, steps: 16, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive, negative, latent_image: latent, denoise: 1 });
-  const save = add('SaveImage', { images: add('VAEDecode', { samples: samples(), vae: vae() })(), filename_prefix: images.length ? 'edit' : 'image' });
+  const pictures = images.map((image) => add('LoadImage', { image })());
+  const save = add('SaveImage', { images: flux3Draw(add, flux3Model(add), { prompt, seed, pictures, size: fitSize(width, height, 2048 * 2048) }), filename_prefix: images.length ? 'edit' : 'image' });
   return { nodes, save, model: 'FLUX 3 Klein' };
 }
 
-// Pixal3D takes a picture for a level view straight from the front, so a photo from slightly above gives a leaning model.
-// Four level views, drawn by the edit model, stand the model upright and show it what the back looks like.
+// 3D from four pictures. Pixal3D normally guesses the back from one picture; four views show it. The views are drawn by an
+// image model and can be wrong (a second face, a second handle), so somebody has to look at them first: gen views, then gen 3d.
 const SIDES = ['front', 'left', 'back', 'right'];
 
 // The four pictures on black, all in the same scale. Each view is first cut to the same height of the object; the frame
@@ -201,49 +205,23 @@ function sameScale(add, pictures) {
   return add('ImageScale', { image: cut(wide(), frame, 4096, 4096)(), upscale_method: 'area', width: 1024, height: 1024, crop: 'disabled' });
 }
 
-function drawViews(add, { seed, prompt, front }, image) {
+// Four files: front, left, back, right.
+function views({ seed, prompt, front }, images) {
+  const { nodes, add } = graph();
   const what = prompt?.trim() || 'object', ahead = front?.trim() || 'front';
-  const source = add('LoadImage', { image });
+  const source = add('LoadImage', { image: images[0] });
   const mask = add('RemoveBackground', { bg_removal_model: add('LoadBackgroundRemovalModel', { bg_removal_name: 'birefnet.safetensors' })(), image: source(), resolution: 1024 });
   const square = add('ImageCropToMask', { images: source(), masks: mask(), width: 1024, height: 1024, pad_factor: 1.2, grow_mask: 0, background: '#d3d3d3' });
-  const clip = add('CLIPLoader', { clip_name: 'qwen_3_4b.safetensors', type: 'flux2', device: 'default' });
-  const vae = add('VAELoader', { vae_name: 'flux2-vae.safetensors' });
-  const unet = add('UNETLoader', { unet_name: 'flux-2-klein-4b-fp8.safetensors', weight_dtype: 'default' });
-  const reference = add('VAEEncode', { pixels: square(), vae: vae() });
-  const draw = (view, detail) => {
-    const text = add('CLIPTextEncode', { clip: clip(), text: `Same ${what}, same design, materials and colours. Orthographic ${view} view at eye level, camera horizontal, no perspective, whole object centred and filling the frame, plain light grey background. ${detail}` });
-    const samples = add('SamplerCustomAdvanced', {
-      noise: add('RandomNoise', { noise_seed: seed })(),
-      guider: add('CFGGuider', { model: unet(), cfg: 1, positive: add('ReferenceLatent', { conditioning: text(), latent: reference() })(),
-        negative: add('ReferenceLatent', { conditioning: add('ConditioningZeroOut', { conditioning: text() })(), latent: reference() })() })(),
-      sampler: add('KSamplerSelect', { sampler_name: 'euler' })(),
-      sigmas: add('Flux2Scheduler', { steps: 4, width: 1024, height: 1024 })(),
-      latent_image: add('EmptyFlux2LatentImage', { width: 1024, height: 1024, batch_size: 1 })(),
-    });
-    return add('VAEDecode', { samples: samples(), vae: vae() })();
-  };
-  // the edit model sometimes draws a profile the wrong way round: ask a model that sees the picture, and mirror it
-  const eyes = add('CLIPLoader', { clip_name: 'qwen3vl_4b_int8_convrot.safetensors', type: 'flux3', device: 'default' });
-  const profile = (side) => {
-    const other = side === 'left' ? 'right' : 'left';
-    const picture = draw(side, `Exact side profile, the ${ahead} points to the ${side} edge of the picture.`);
-    const answer = add('TextGenerateV2', { clip: eyes(), 'images.image1': picture, max_length: 8, sampling_mode: 'off', thinking: false, use_default_template: true, mtp: 'off',
-      prompt: `This is a side view of: ${what}. Towards which edge of the picture does its ${ahead} point? Answer with one word, left or right.` });
-    return add('ComfySwitchNode', { switch: add('StringContains', { string: answer(), substring: other, case_sensitive: false })(),
-      on_false: picture, on_true: add('ImageFlip', { image: picture, flip_method: 'y-axis: horizontally' })() })();
-  };
-  return [draw('front', `The ${ahead} faces the camera.`), profile('left'), draw('back', `Seen from behind, the ${ahead} is hidden.`), profile('right')];
+  const model = flux3Model(add);
+  const drawn = [['front', `The ${ahead} faces the camera.`], ['left', `Exact side profile, the ${ahead} points to the left edge of the picture.`],
+    ['back', `Seen from behind, the ${ahead} is hidden.`], ['right', `Exact side profile, the ${ahead} points to the right edge of the picture.`]].map(([side, detail]) =>
+    flux3Draw(add, model, { seed, pictures: [square()], prompt: `Same ${what}, same design, materials and colours. Orthographic ${side} view at eye level, camera horizontal, no perspective, whole object centred and filling the frame, plain light grey background. ${detail}` }));
+  const save = add('SaveImage', { images: sameScale(add, drawn)(), filename_prefix: 'view' });
+  return { nodes, save, model: 'FLUX 3 Klein' };
 }
 
-// Four files: front, left, back, right. To look at before a 3D model is made from them.
-function views(params, images) {
-  const { nodes, add } = graph();
-  const save = add('SaveImage', { images: sameScale(add, drawViews(add, params, images[0]))(), filename_prefix: 'view' });
-  return { nodes, save, model: 'FLUX.2 Klein 4B' };
-}
-
-function model3d(params, images) {
-  const { seed, single } = params;
+function model3d({ seed }, images) {
+  const single = images.length === 1;
   const { nodes, add } = graph();
   const eye = add('CLIPVisionLoader', { clip_name: 'dino_v3_L_naf_fp32.safetensors' });
   let look;
@@ -256,10 +234,7 @@ function model3d(params, images) {
     const fov = add('MoGeGeometryToFOV', { moge_geometry: geometry(), axis: 'horizontal', unit: 'degrees' });
     look = add('Pixal3DConditioning', { clip_vision_model: eye(), image: object(), camera_angle_x: fov() });
   } else {
-    const drawn = images.length === 4
-      ? images.map((image) => add('ResizeAndPadImage', { image: add('LoadImage', { image })(), target_width: 1024, target_height: 1024, padding_color: 'black', interpolation: 'area' })())
-      : drawViews(add, params, images[0]);
-    const even = sameScale(add, drawn);
+    const even = sameScale(add, images.map((image) => add('ResizeAndPadImage', { image: add('LoadImage', { image })(), target_width: 1024, target_height: 1024, padding_color: 'black', interpolation: 'area' })()));
     look = add('Pixal3DMultiViewConditioning', { clip_vision_model: eye(), fov: 20,
       ...Object.fromEntries(SIDES.map((side, i) => [side, add('ImageFromBatch', { image: even(), batch_index: i, length: 1 })()])) });
   }
@@ -302,7 +277,7 @@ const KINDS = {
   edit: { make: edit, other: { flux3 }, images: [1, 2], prompt: true },
   video: { make: videoLtx, other: { wan: video }, images: [0, 1], prompt: true },
   views: { make: views, images: [1, 1], prompt: false },
-  '3d': { make: model3d, other: { single: (p, images) => model3d({ ...p, single: true }, images) }, images: [1, 4], prompt: false },
+  '3d': { make: model3d, images: [1, 4], prompt: false },
 };
 
 export function build(kind, params, images) {

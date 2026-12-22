@@ -12,6 +12,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { level } from './level.mjs';
 import { build } from './workflows.mjs';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
@@ -84,9 +85,12 @@ async function generate(req, gone, say) {
         if (!files.length) throw new Error('ComfyUI finished without a file');
         id = null;
         return { files: files.map((f) => {
-          const data = fs.readFileSync(f).toString('base64');
+          let data = fs.readFileSync(f);
           fs.rmSync(f, { force: true });
-          return { name: path.basename(f), data };
+          if (req.kind === '3d' && images.length === 1) {
+            try { ({ glb: data, turned: info.turned } = level(data)); } catch (e) { console.error(`the model stays as it is: ${e.message}`); }
+          }
+          return { name: path.basename(f), data: data.toString('base64') };
         }), seed, seconds: Math.round((Date.now() - started) / 100) / 10, ...info };
       }
       if (Date.now() - last > 5000) { last = Date.now(); say({ status: 'running', seconds: Math.round((Date.now() - started) / 1000) }); }

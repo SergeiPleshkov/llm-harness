@@ -1,6 +1,6 @@
 ---
 name: gen
-description: Make pictures, edit pictures, make short videos and textured 3D models (GLB) with the local models on the user's desktop GPU. Use when the user asks to generate, draw or edit an image, animate a picture, make a video clip or turn a picture into a 3D model. Waits by itself while a game runs on the desktop.
+description: Make pictures, edit pictures, make short videos with sound and textured 3D models (GLB) with the local models on the user's desktop GPU. Use when the user asks to generate, draw or edit an image, animate a picture, make a video clip or turn a picture into a 3D model. Waits by itself while a game runs on the desktop.
 ---
 
 # gen: pictures, videos and 3D on the desktop's GPU
@@ -12,21 +12,29 @@ node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" image "<prompt>" --out logo.p
 node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" edit "<what to change>" photo.png [second.png] --out new.png
 node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" video "<prompt>" [--image first-frame.png] [--seconds 5] --out clip.mp4
 node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" 3d object.png --out object.glb
+node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" views object.png --object "coffee mug" --front "printed logo" --out mug.png
+node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" 3d mug-front.png mug-left.png mug-back.png mug-right.png --out mug.glb
 ```
 
 `--seed N` repeats a result; the last line of the output names the seed. Pictures are up to 2048x2048, videos up to
-5 seconds at 1280x720 without sound. Without `--out` the file lands in the current directory.
+10 seconds at 1280x704 with sound. Without `--out` the file lands in the current directory.
 
 - Run it in the background: a picture takes seconds, a video or a 3D model minutes, plus the time to load the model.
   It also waits if a game runs on the desktop, possibly for hours: then tell the user that the job is queued.
 - Write the prompt in English, as a description of the finished picture: subject, setting, light, style, framing. Put
-  text that must appear in the picture in quotes. For a video describe the movement and the camera.
-- For 3D use a picture of one whole object on a plain background, at eye level and turned slightly to the side. The back is
-  guessed from the picture, so expect it to be rough. No such picture: make one
-  with `image` first.
+  text that must appear in the picture in quotes. For a video describe the movement, the camera and
+  the sound: what is heard, and spoken words in quotes with the voice. A picture is drawn best from a full description of
+  the scene, so expand a short request yourself.
+- For 3D use a picture of one whole object on a plain background, at eye level and turned slightly to the side. No such
+  picture: make one with `image` first. The model is turned upright by itself; the back is guessed, so expect it to be rough.
+- When the back matters, run `views` and look at all four pictures: the left view must face the left edge and the right view
+  the right edge, the back must not repeat the front (a second face, a second handle), and all must show the same object.
+  Only then build from the four. If one is wrong, try another `--seed` or a clearer `--front`, or stay with one picture.
+- `--model wan` keeps closer to the first frame of a video but is slower and silent; `--model zimage` is the other picture model.
 - Look at the result yourself (Read opens pictures) before you show it. If it misses the request, change the prompt
   rather than the seed.
 - The language model leaves the GPU meanwhile, so do not run `qexec` or `shunt` at the same time.
+- When the user wants to publish a video, tell them that the licence of LTX-2.5 asks to mark it as made by AI.
 - Do not put a real person into a scene they were not in, and do not make sexual pictures.
 
 Exit codes: 0 done, 1 generation failed (the message says why), 2 wrong arguments, 3 desktop unavailable or the models

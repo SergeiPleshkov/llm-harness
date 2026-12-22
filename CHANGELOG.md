@@ -10,7 +10,8 @@ the section gets its number and date together with the version.
 - README: the client for Windows, where its key is, the place of the MTP file, who needs the firewall rule.
 - `gen video`: LTX-2.5 makes videos with sound, up to 10 seconds, about four times faster than Wan 2.2, which stays as `--model wan`.
 - `gen image`: FLUX 3 Klein draws the pictures; Z-Image-Turbo stays as `--model zimage`. Edits stay with FLUX.2 Klein.
-- `gen 3d`: draws four level views first, so models stand upright; the old way is `--model single`. `gen views` makes only the views.
+- `gen 3d`: models no longer lean; a finished model is turned upright by its own flat surfaces or the plane it stands on.
+- `gen views` draws an object from four sides; after a look at them `gen 3d` can build from all four, which shows it the back.
 - The server needs new model files for this, two of them after accepting a license: see README.
 
 ## 1.2.1 - 2026-12-22
