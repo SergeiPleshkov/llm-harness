@@ -20,7 +20,7 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   `--executor qwen` uses only the local model (e.g. for an unattended overnight run with `--timeout-min 480`).
 - **`shunt`**: big reads (files over ~100 KB, many files, long logs, screenshots) go to Qwen, which answers with
   `path:line` citations, so the raw content never fills Claude's context. A Read hook nudges Claude to use it.
-- **`gen`**: pictures, picture edits, short videos and textured 3D models from the same GPU, by a request to Claude Code or
+- **`gen`**: pictures, picture edits, videos with sound (up to 10 seconds) and textured 3D models from the same GPU, by a request to Claude Code or
   from a terminal. Optional, needs about 165 GB for ComfyUI and the models.
 - **Status line**: `[Opus …] · repo · ctx 12% · ● Qwen` shows whether the local model is available.
 - **`ask`**: one-shot questions to the local model from any terminal, falls back to Claude Haiku.
