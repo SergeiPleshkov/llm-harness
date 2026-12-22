@@ -86,7 +86,8 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `server/llmctl.ps1` | start/stop/status of llama-server without llama-swap, for diagnostics |
 | `manager/` | LLM Manager, a tray program in Rust and [Slint](https://slint.dev): owns llama-swap, watches for games, shows the window |
 | `server/manager-core.ps1` | the llama-server command line for `llmctl.ps1`; `manager/src/core.rs` has the same rules |
-| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` needs a disposable Windows machine (CI) and the program |
+| `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` and `setup-e2e.ps1` (the first start) need a disposable Windows machine (CI) and the program |
+| `server/catalog.json` | what LLM Manager downloads on a new server: addresses, sizes, SHA-256 |
 | `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
 | `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, downloads LLM Manager from the latest release, creates the desktop and logon shortcuts, sets up `tailscale serve` |
 | `server/media/` | ComfyUI behind llama-swap: `media-server.mjs` holds a request open until the file is ready, `workflows.mjs` has the graphs |
@@ -97,6 +98,7 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `harness/lib/backend.mjs` | finds a healthy endpoint, cached for 30 s |
 | `harness/lib/queue.mjs` | waiting for a game to end, one task at a time, reports to LLM Manager |
 | `client/` | `install.sh` puts LLM Manager on a Mac; `ask`, its installer, the Continue installer |
+| `install.ps1` | installs or updates LLM Manager on Windows |
 | `install.mjs` | installs hooks, status line and skills into `~/.claude` (`--uninstall` reverts) |
 | `tools/llm-discovery.ps1` | read-only survey of a Windows machine before you start |
 
@@ -108,6 +110,23 @@ release when the version in `manager/Cargo.toml` changes. `cargo test` in `manag
 ## Setup
 
 ### 1. Model server (Windows desktop)
+
+Needs an NVIDIA card (30 GB of VRAM for Qwen4 35B, 11 GB for Gemma 4 12B) and, for clients, [Tailscale](https://tailscale.com),
+signed in. For Claude Code on the desktop itself also Node 22+. Paste this into PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/SergeiPleshkov/llm-harness/main/install.ps1 | iex
+```
+
+LLM Manager opens and asks what the computer is. For a server it asks for the model, downloads llama.cpp, llama-swap and
+the model into `C:\llm` (35 GB for Qwen, 8 GB for Gemma), checks their SHA-256, creates the API key, sets up the shortcuts,
+Tailscale and Claude Code, and asks the model a first question. The download stops while a game runs and goes on after a
+restart. The list of files is [server/catalog.json](server/catalog.json). The program is not signed, so Smart App Control
+in Windows 11, where it is on, may refuse to start it.
+
+A second Windows computer becomes a client the same way: choose "Клиент" and accept it on the desktop, as in step 3.
+
+<details><summary>By hand</summary>
 
 1. Install [Tailscale](https://tailscale.com) on the desktop and the laptop and sign in to the same tailnet.
 2. Download a CUDA build of llama.cpp from its [releases](https://github.com/ggml-org/llama.cpp/releases)
@@ -148,6 +167,8 @@ release when the version in `manager/Cargo.toml` changes. `cargo test` in `manag
 
    To run the model without the manager, choose "Выход" in the tray and use
    `powershell -ExecutionPolicy Bypass -File C:\llm\llmctl.ps1 up|down|status|logs`. Nothing watches for games then.
+
+</details>
 
 ### Optional: pictures, videos and 3D
 
@@ -225,6 +246,7 @@ node client/install-continue.mjs                             # optional: Continu
 
 ### 4. Updating
 
+- **Windows, set up by LLM Manager**: run the command from step 1 again.
 - **Laptop with LLM Manager**: run the command from step 3 again. If you installed by hand from a clone, the hooks point
   there: `git pull` in it too.
 - **Desktop and a laptop set up by hand**: `git pull` in the repo; hooks and skills point into it.

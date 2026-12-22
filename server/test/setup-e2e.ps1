@@ -159,6 +159,10 @@ try {
   Stop-Manager
   Start-Process "$env:LOCALAPPDATA\LLM Manager\llm-manager.exe" '--client'
   Wait-For 'the installed client connects by itself' { (Get-WindowText) -match 'Правка парсера' }
+  $old = (Get-Process llm-manager).Id
+  $env:LLM_MANAGER_EXE = $Exe
+  Get-Content (Join-Path $PSScriptRoot '..\..\install.ps1') -Raw | Invoke-Expression
+  Wait-For 'install.ps1 updates it' { (Get-Process llm-manager).Id -ne $old -and (Get-WindowText) -match 'Правка парсера' }
 } finally {
   Stop-Manager
   $web, $desktop, $player | Where-Object { $_ } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }

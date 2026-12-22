@@ -351,7 +351,7 @@ fn fetch(file: &Value, to: &Path, shared: &Shared) -> Result<(), String> {
     }
     shared.say("Проверяю файл.");
     let found = sha256(&part, shared)?;
-    if !sum.is_empty() && found != sum {
+    if found != sum {
         let _ = std::fs::remove_file(&part);
         return Err(format!("{name} скачался с ошибкой. «Повторить» скачает его заново."));
     }
@@ -509,7 +509,7 @@ mod tests {
                     _ => assert!(files.contains(&PathBuf::from(&file)), "{file}"),
                 }
             }
-            for file in list(&model["files"]) {
+            for file in wanted(&catalog, model) {
                 assert!(core::text(&file["url"]).starts_with("https://") && core::text(&file["sha256"]).len() == 64);
             }
         }
