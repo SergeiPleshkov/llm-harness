@@ -130,7 +130,8 @@ test suite.
    Wrong guesses are fixed in the tray menu: "Это игра" / "Это не игра". Its log is `C:\llm\logs\manager.log`.
 
    llama-swap listens on this PC only, and `tailscale serve` passes the laptop's requests to it at the same address as
-   before. The web chat is at `http://127.0.0.1:8080/upstream/heavy/`.
+   before. The web chat is at `/upstream/heavy/` on that address; the browser asks for a login: any
+   user name, with the API key as the password.
 
    To run the model without the manager, choose "Выход" in the tray and use
    `powershell -ExecutionPolicy Bypass -File C:\llm\llmctl.ps1 up|down|status|logs`. Nothing watches for games then.
