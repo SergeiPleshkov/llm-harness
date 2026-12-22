@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { isMain } from './io.mjs';
+import { finish, isMain } from './io.mjs';
 
 const DEFAULTS = { probeTimeoutMs: 1500, cacheTtlMs: 30000 };
 
@@ -35,7 +35,27 @@ export function readKey(ep) {
   return '';
 }
 
-// Probe one endpoint. reason: ok | down | timeout | loading | unauthorized | nomodel | nokey | error
+// llama-swap answers /health and /v1/models even while inference is paused (the desktop pauses it during a game), so
+// the pause state is read from the start of its event stream. A plain llama-server has no such route: never paused.
+async function isPaused(ep, key, signal) {
+  const r = await fetch(`${ep.url}/api/events`, { signal, headers: key ? { Authorization: `Bearer ${key}` } : {} });
+  if (!r.ok || !(r.headers.get('content-type') || '').startsWith('text/event-stream')) { await r.body?.cancel(); return false; }
+  const decoder = new TextDecoder();
+  let buf = '';
+  for await (const chunk of r.body) { // leaving the loop closes the stream
+    buf += decoder.decode(chunk, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const msg = JSON.parse(line.slice(5));
+      if (msg.type === 'pauseChanged') return JSON.parse(msg.data).paused === true;
+    }
+  }
+  return false;
+}
+
+// Probe one endpoint. reason: ok | down | timeout | loading | paused | unauthorized | nomodel | nokey | error
 export async function probeEndpoint(ep, { timeoutMs = DEFAULTS.probeTimeoutMs } = {}) {
   const base = { name: ep.name, url: ep.url, model: ep.model };
   let key;
@@ -54,6 +74,7 @@ export async function probeEndpoint(ep, { timeoutMs = DEFAULTS.probeTimeoutMs } 
     if (!r.ok) { await r.body?.cancel(); return done(false, 'error', `HTTP ${r.status}`); }
     const ids = ((await r.json()).data || []).map((m) => m.id);
     if (ep.model && !ids.includes(ep.model)) return done(false, 'nomodel', `served: ${ids.join(', ') || 'none'}`);
+    if (await isPaused(ep, key, ac.signal)) return done(false, 'paused');
     return done(true, 'ok');
   } catch (e) {
     if (ac.signal.aborted) return done(false, 'timeout', `no answer in ${timeoutMs} ms`);
@@ -119,5 +140,5 @@ if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const b = await resolveBackend({ useCache: !args.includes('--fresh') });
   console.log(args.includes('--json') ? JSON.stringify(b, null, 2) : describe(b));
-  process.exit(b.ok ? 0 : 1);
+  finish(b.ok ? 0 : 1);
 }

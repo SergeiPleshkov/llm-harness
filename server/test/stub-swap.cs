@@ -1,0 +1,57 @@
+// Stands in for llama-swap in manager-e2e.ps1: same routes and events, no models. Writes every state change to calls.log.
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+
+static class StubSwap
+{
+    static readonly object gate = new object();
+    static Stream events;
+    static bool paused;
+
+    static void Send(string type, string data)
+    {
+        byte[] b = Encoding.UTF8.GetBytes("event:message\ndata:{\"type\":\"" + type + "\",\"data\":\"" + data.Replace("\"", "\\\"") + "\"}\n\n");
+        lock (gate) { if (events != null) { events.Write(b, 0, b.Length); events.Flush(); } }
+    }
+
+    static void Main(string[] args)
+    {
+        string listen = args[Array.IndexOf(args, "-listen") + 1];
+        string log = Path.Combine(Path.GetDirectoryName(args[Array.IndexOf(args, "-config") + 1]), "calls.log");
+        File.AppendAllText(log, "start\n");
+        HttpListener server = new HttpListener();
+        server.Prefixes.Add("http://" + listen + "/");
+        server.Start();
+        while (true)
+        {
+            HttpListenerContext c = server.GetContext();
+            ThreadPool.QueueUserWorkItem(delegate { Handle(c, log); });
+        }
+    }
+
+    static void Handle(HttpListenerContext c, string log)
+    {
+        string path = c.Request.Url.AbsolutePath;
+        if (c.Request.Headers["Authorization"] != "Bearer e2e-key") { c.Response.StatusCode = 401; c.Response.Close(); return; }
+        if (path == "/api/events")
+        {
+            c.Response.ContentType = "text/event-stream";
+            c.Response.SendChunked = true;
+            lock (gate) events = c.Response.OutputStream;
+            Send("modelStatus", "[{\"id\":\"heavy\",\"state\":\"ready\",\"aliases\":[\"test-model\"]}]");
+            Send("pauseChanged", "{\"paused\":" + (paused ? "true" : "false") + ",\"models\":{}}");
+            return;
+        }
+        if (path == "/api/models/pause" || path == "/api/models/resume")
+        {
+            paused = path.EndsWith("pause");
+            lock (gate) File.AppendAllText(log, (paused ? "pause" : "resume") + "\n");
+        }
+        byte[] b = Encoding.UTF8.GetBytes("{\"paused\":" + (paused ? "true" : "false") + "}");
+        c.Response.OutputStream.Write(b, 0, b.Length);
+        c.Response.Close();
+    }
+}

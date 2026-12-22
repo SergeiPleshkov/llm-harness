@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBackend, loadConfig, appendLog } from '../lib/backend.mjs';
-import { readStdinJson } from '../lib/io.mjs';
+import { finish, readStdinJson } from '../lib/io.mjs';
 
 const POLICY = path.join(path.dirname(fileURLToPath(import.meta.url)), 'delegation-policy.md');
 
@@ -32,9 +32,11 @@ try {
       + (policy ? `\n\n${policy}` : '');
   } else {
     const url = loadConfig().endpoints[0]?.url;
-    context = `The local model (${url ? where(url) : 'not configured'}) is not reachable right now (${b.reason}). `
+    context = `The local model (${url ? where(url) : 'not configured'}) is ${b.reason === 'paused'
+      ? 'paused to keep the GPU free, most likely for a game'
+      : `not reachable right now (${b.reason})`}. `
       + 'Do the work yourself; qexec would fall back to Claude Sonnet, so use it only if the user asks.';
   }
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }));
 } catch { /* never block session start */ }
-process.exit(0);
+finish(0);

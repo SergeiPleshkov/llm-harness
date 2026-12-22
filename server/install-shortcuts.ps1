@@ -1,5 +1,5 @@
 # install-shortcuts.ps1: deploys the manager, llmctl, config and web MCP server to $Root (default C:\llm)
-# Creates one desktop shortcut, LLM Manager, which opens the dashboard without a terminal window.
+# Creates the LLM Manager desktop shortcut, starts the manager in the tray at logon and lets the laptop reach it over Tailscale.
 # Safe to re-run: application files and the shortcut are refreshed; an existing server.json is preserved.
 param([string]$Root = 'C:\llm')
 $ErrorActionPreference = 'Stop'
@@ -7,13 +7,13 @@ $src     = $PSScriptRoot
 $iconDir = Join-Path $Root 'icons'
 New-Item -ItemType Directory -Force $iconDir | Out-Null
 
-# Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, so deploy llmctl as UTF-8 with BOM.
+# Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, so deploy the scripts as UTF-8 with BOM.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true
-[IO.File]::WriteAllText((Join-Path $Root 'llmctl.ps1'), [IO.File]::ReadAllText((Join-Path $src 'llmctl.ps1'), [Text.Encoding]::UTF8), $utf8Bom)
+foreach ($name in 'llmctl.ps1', 'manager-core.ps1', 'llm-manager.ps1', 'native.cs') {
+  [IO.File]::WriteAllText((Join-Path $Root $name), [IO.File]::ReadAllText((Join-Path $src $name), [Text.Encoding]::UTF8), $utf8Bom)
+}
 $configPath = Join-Path $Root 'server.json'
 if (-not (Test-Path $configPath)) { Copy-Item (Join-Path $src 'server.json') $configPath }
-$managerText = [IO.File]::ReadAllText((Join-Path $src 'llm-manager.ps1'), [Text.Encoding]::UTF8)
-[IO.File]::WriteAllText((Join-Path $Root 'llm-manager.ps1'), $managerText, $utf8Bom)
 Copy-Item (Join-Path $src 'llm-manager.xaml') (Join-Path $Root 'llm-manager.xaml') -Force
 Copy-Item (Join-Path $src 'llm-manager.vbs') (Join-Path $Root 'llm-manager.vbs') -Force
 New-Item -ItemType Directory -Force (Join-Path $Root 'mcp') | Out-Null
@@ -54,16 +54,30 @@ New-Icon $managerIcon ([System.Drawing.Color]::FromArgb(37, 99, 235)) {
 $desktop = [Environment]::GetFolderPath('Desktop')
 $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
 $shell   = New-Object -ComObject WScript.Shell
-$managerPath = Join-Path $desktop 'LLM Manager.lnk'
-$lnk = $shell.CreateShortcut($managerPath)
-$lnk.TargetPath       = $wscript
-$lnk.Arguments        = "//B //Nologo `"$Root\llm-manager.vbs`""
-$lnk.WorkingDirectory = $Root
-$lnk.IconLocation     = "$managerIcon,0"
-$lnk.Description      = 'View local model status, GPU use, active requests and safely stop the server'
-$lnk.WindowStyle      = 7
-$lnk.Save()
-Write-Host "shortcut: $managerPath"
+function New-ManagerShortcut([string]$Path, [string]$Extra) {
+  $lnk = $shell.CreateShortcut($Path)
+  $lnk.TargetPath       = $wscript
+  $lnk.Arguments        = "//B //Nologo `"$Root\llm-manager.vbs`"$Extra"
+  $lnk.WorkingDirectory = $Root
+  $lnk.IconLocation     = "$managerIcon,0"
+  $lnk.Description      = 'Loads local models on request and frees the GPU while a game runs'
+  $lnk.WindowStyle      = 7
+  $lnk.Save()
+  Write-Host "shortcut: $Path"
+}
+New-ManagerShortcut (Join-Path $desktop 'LLM Manager.lnk') ''
+New-ManagerShortcut (Join-Path ([Environment]::GetFolderPath('Startup')) 'LLM Manager.lnk') ' -Tray'
+
+# llama-swap listens on this PC only; Tailscale passes the laptop's requests on. The laptop keeps its old address.
+$port = (Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).port
+$tailscale = 'C:\Program Files\Tailscale\tailscale.exe'
+if (Test-Path $tailscale) {
+  & $tailscale serve --bg --tcp $port "tcp://127.0.0.1:$port"
+  if ($LASTEXITCODE -ne 0) { Write-Warning 'tailscale serve failed: the laptop cannot reach the models' }
+}
+if (-not (Test-Path (Join-Path $Root 'bin\llama-swap\llama-swap.exe'))) {
+  Write-Warning "llama-swap is missing: unpack the Windows build of https://github.com/mostlygeek/llama-swap/releases into $Root\bin\llama-swap"
+}
 # Remove the two terminal-window shortcuts created by earlier versions of this installer.
 foreach ($old in 'LLM - start.lnk', 'LLM - stop (free GPU).lnk') {
   $oldPath = Join-Path $desktop $old
