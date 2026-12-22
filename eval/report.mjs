@@ -13,7 +13,7 @@ if (labels.length < 1) { console.error('usage: report.mjs <label> [<label> ...] 
 
 const load = (l) => fs.readFileSync(path.join(here, 'results', `${l}.jsonl`), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x));
 const data = Object.fromEntries(labels.map((l) => [l, load(l)]));
-const SUITES = ['code', 'reasoning', 'instruct', 'russian', 'tools', 'agentic', 'longctx', 'vision'];
+const SUITES = ['code', 'reasoning', 'instruct', 'russian', 'tools', 'agentic', 'longctx', 'vision', 'hard'];
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
 const pct = (x) => (Number.isNaN(x) ? '-' : `${(x * 100).toFixed(0)}%`);
