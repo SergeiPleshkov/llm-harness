@@ -36,6 +36,27 @@ Options: `--suites code,reasoning,...`, `--only id1,id2`, `--samples N` (code, r
 Thinking mode is on for both backends (the models' default). Sampling is fixed (temperature 0.6, top_p 0.95,
 top_k 20, seed = sample index + 1). Results are written to `eval/results/<label>.jsonl` (git-ignored).
 
+## Results, December 2026 (RTX 5090)
+
+| model | default suites | `hard`, 3 samples | tok/s |
+|---|---:|---:|---:|
+| Qwen4-35B-A3B | 96% | 52% | 222 |
+| Ornith 1.5 35B-A3B Q4_K_M | 94% | 15% | 290 |
+
+Ornith writes more tokens per second but thinks 2.4 times longer, so the default suites took it 9.4 minutes against
+5.4. On the hard suite both usually hit the server's thinking limit (24576 tokens).
+
+Smaller models on the five suites that all of them ran (code, instruct, russian, tools, agentic; one sample):
+
+| model | score | tok/s | VRAM at 81920 context |
+|---|---:|---:|---:|
+| Qwen4-35B-A3B | 99% | 222 | |
+| Gemma 4 12B | 97% | 137 | 9.1 GB |
+| Qwen3.5-9B `--no-think` | 92% | 309 | 9.4 GB |
+| Ornith 1.5 9B | 90% | 213 | 7.6 GB |
+| Qwen3.5-9B | 89% | 309 | 9.4 GB |
+| Qwen3.5-4B | 84% | 415 | 5.8 GB |
+
 ## Caveats
 
 - The code tasks execute model-written Python on this machine (`python -I`, temp dir, 30 s timeout, no network
