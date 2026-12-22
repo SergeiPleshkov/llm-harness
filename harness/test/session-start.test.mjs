@@ -12,9 +12,14 @@ const HOOK = path.join(here, '..', 'hooks', 'session-start.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-start-test-'));
 
 // healthy llama-server imitation; the key comes from a keyCommand, as on the laptop
+let paused = false;
 const server = http.createServer((req, res) => {
   if (req.url === '/health') { res.writeHead(200); return res.end('{}'); }
   if (req.headers.authorization !== 'Bearer k-test') { res.writeHead(401); return res.end(); }
+  if (req.url === '/api/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    return res.end(`data:${JSON.stringify({ type: 'pauseChanged', data: JSON.stringify({ paused }) })}\n\n`);
+  }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b' }] }));
 });
@@ -51,4 +56,14 @@ test('remote model down: says where it lives and to do the work yourself', async
   assert.match(r.context, /desktop PC, reached over Tailscale\) is not reachable right now \((timeout|down)\)/);
   assert.match(r.context, /Do the work yourself/);
   assert.doesNotMatch(r.context, /Delegation policy/);
+});
+
+test('model paused for a game: qexec tasks wait, no delegation policy', async () => {
+  paused = true;
+  const keyCommand = `"${process.execPath}" -e "process.stdout.write('k-test')"`;
+  const r = await runHook('paused', { name: 'pc', url: `http://127.0.0.1:${server.address().port}`, model: 'qwen4-35b-a3b', keyCommand });
+  assert.equal(r.code, 0);
+  assert.match(r.context, /paused to keep the GPU free/);
+  assert.match(r.context, /start by themselves after the game/);
+  assert.doesNotMatch(r.context, /Delegation policy|Sonnet/);
 });

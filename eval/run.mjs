@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Eval runner: runs the task suites against one backend and appends results to eval/results/<label>.jsonl
 //
-//   node eval/run.mjs --label qwen3.8 --kind llamacpp --base-url http://127.0.0.1:8080 --model qwen3.8-27b --key-file C:\llm\secrets\api-key.txt
+//   node eval/run.mjs --label qwen4 --kind llamacpp --base-url http://127.0.0.1:8080 --model qwen4-35b-a3b --key-file C:\llm\secrets\api-key.txt
 //   node eval/run.mjs --label qwen4 --kind ollama --base-url http://127.0.0.1:11434 --model qwen4:35b-a3b --num-ctx 65536
 //   node eval/run.mjs --validate            # check that reference solutions pass the hidden tests (no model needed)
 // Options: --suites code,reasoning,... (default all)  --only id1,id2  --samples N  --resume  --no-think  --list

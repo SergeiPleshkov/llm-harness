@@ -7,7 +7,7 @@ description: Let the local Qwen4-35B-A3B read large files, many files, long logs
 
 The local model reads the material and answers one question with `path:line` citations. Your context
 receives only the answer. File contents go in the request body, so size is limited only by the
-model's window (about 90-100k tokens of input per call).
+model's window (about 150-190k tokens of input per call).
 
 Script: `"$HOME/.llm-harness/repo/harness/shunt/shunt.mjs"` (the installer links `~/.llm-harness/repo` to the
 harness repo on every machine; keep the double quotes so the shell expands `$HOME`).
@@ -38,7 +38,7 @@ Read the cited lines yourself with `offset`/`limit` (a targeted read is never tu
 
 ## When it is not available
 
-Exit code 3 means the local model is down or failed: read the material yourself, preferably in parts
+Exit code 3 means the local model is down, paused for a game or failed: read the material yourself, preferably in parts
 with offset/limit. Exit code 2 is a usage or input error.
 
 ## The Read hook

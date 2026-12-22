@@ -5,7 +5,7 @@
 // URL and key source come from ~/.llm-harness/client.json (written by install-mac.sh), so on the laptop:
 //   node client/install-continue.mjs                    (or --url http://<desktop-tailscale-ip>:8080 --key-file <path>)
 // Options: --url <server>, --key-file <path>, --inline-key (key in config.yaml if Continue does not resolve secrets).
-// Autocomplete is left to the editor (Cursor Tab, Copilot): a 27B model over the network is too slow for it.
+// Autocomplete is left to the editor (Cursor Tab, Copilot): a large model over the network is too slow for it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

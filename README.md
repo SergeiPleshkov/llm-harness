@@ -2,7 +2,8 @@
 
 Claude Code (on a Claude subscription) plans, decides and reviews; a local **Qwen4-35B-A3B** on your own GPU does the
 bulk work: implementing planned changes, writing tests, reading huge files and logs. It works on the desktop that
-runs the model and on a laptop over Tailscale, and everything falls back to Claude when the desktop is off.
+runs the model and on a laptop over Tailscale. Everything falls back to Claude when the desktop is off, and while a game
+runs on it delegated tasks wait for the game to end.
 
 Claude Code talks to one model provider per session, so the harness does not point Claude Code at the local model.
 It keeps Claude Code on the subscription and hands work to a separate executor (Qwen Code) through skills and hooks.
@@ -12,7 +13,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Delegation in Claude Code.** While the local model is up, a SessionStart hook gives Claude a
   [delegation policy](harness/hooks/delegation-policy.md): implementation goes to Qwen, judgement stays with Claude.
 - **`qexec`**: Claude writes a plan with a verify command; Qwen Code implements it in a separate git worktree and
-  branch; the verify command runs; Claude reviews the diff and proposes a merge. Falls back to Claude Sonnet;
+  branch; the verify command runs; Claude reviews the diff and proposes a merge. While a game runs the task waits, and
+  a task that a game interrupts starts over from a clean worktree. Falls back to Claude Sonnet when the model is down;
   `--executor qwen` uses only the local model (e.g. for an unattended overnight run with `--timeout-min 480`).
 - **`shunt`**: big reads (files over ~100 KB, many files, long logs, screenshots) go to Qwen, which answers with
   `path:line` citations, so the raw content never fills Claude's context. A Read hook nudges Claude to use it.
@@ -38,19 +40,23 @@ flowchart TB
   end
   subgraph Desktop["Desktop (Windows, NVIDIA GPU)"]
     CCD["Claude Code"] -- qexec --> QCD["Qwen Code"]
+    LM["LLM Manager<br/>watches for games"]
+    SW["llama-swap<br/>loads and unloads on demand"]
     LS["llama-server: Qwen4-35B-A3B<br/>web UI + web search tools"]
-    QCD --> LS
+    LM -- "starts, pauses" --> SW
+    SW --> LS
+    QCD --> SW
   end
   CCL --> Claude
   CCD --> Claude
-  QCL -- Tailscale --> LS
-  CCL -. shunt .-> LS
-  ASK -- Tailscale --> LS
+  QCL -- Tailscale --> SW
+  CCL -. shunt .-> SW
+  ASK -- Tailscale --> SW
 ```
 
-Executors and `shunt` run where the code is (laptop or desktop); only model requests cross the network. The server
-listens on 127.0.0.1 and the desktop's Tailscale address, requires an API key, and the firewall allows it on the
-Tailscale interface only.
+Executors and `shunt` run where the code is (laptop or desktop); only model requests cross the network. llama-swap
+listens on 127.0.0.1, `tailscale serve` passes requests from your tailnet to it, and every model request needs the API
+key.
 
 ## My setup and numbers
 
@@ -64,6 +70,7 @@ Tailscale interface only.
   250K tokens, prefill 6-7K tokens/s. Thinking stays on; `reasoningBudget` caps a runaway thought at 24K tokens.
 - Qwen Code is told the real limits in `~/.qwen/settings.json`: `contextWindowSize` 229376 and `max_tokens` 32768, so
   a prompt plus its answer always fits the slot and compaction (at 80%) starts long before the server would refuse.
+- The model loads in 10-14 s on the first request and frees the GPU 1-2 s after a game starts.
 - On a small test task Qwen took 95 s and Claude Sonnet 28 s: the local model saves subscription quota, not time.
 
 With less VRAM, pick a smaller quant or context in [server/server.json](server/server.json).
@@ -174,7 +181,15 @@ sh client/install-mac.sh http://<desktop-tailscale-ip>:8080  # the ask command
 node client/install-continue.mjs                             # optional: Continue chat on Qwen
 ```
 
-Update later with `git pull`: hooks and skills point into the repo.
+### 4. Updating
+
+- **Both machines**: `git pull` in the repo; hooks and skills point into it.
+- **Desktop**, when `server/` changed: run `server\install-shortcuts.ps1` again (step 1.7). Choose "Выход" in the tray
+  first and open LLM Manager afterwards.
+- **After a change of model**: run `node client/install-continue.mjs` again (with `--inline-key` if you used it before).
+  On a laptop, `bash client/update-mac.sh` moves an install from the time of Qwen3.8 to the current model.
+- **`ask` on the laptop** is a copy: run `sh client/install-mac.sh http://<desktop-tailscale-ip>:8080` when `client/ask.mjs`
+  changed.
 
 ## Using it
 
@@ -185,6 +200,11 @@ Update later with `git pull`: hooks and skills point into the repo.
 - **Which model answered.** qexec reports `executor: … via qwen-code` or `fallback: <reason>` (Sonnet did it);
   shunt answers end with `[shunt read: qwen4-35b-a3b, …]`; `ask` prints `[ask: local model unavailable …]` when it
   falls back. Logs are in `~/.llm-harness/logs/` (`delegations.jsonl`, `shunt.jsonl`, `hooks.jsonl`).
+- **While you play**, the status line shows `○ Qwen: paused`. `qexec` tasks wait and start by themselves about 2 minutes
+  after the game closes; the 20 minute limit counts only the run itself. Local tasks go one at a time. `ask` and
+  `shunt` do not wait: `ask` goes to Claude Haiku, and Claude reads the files itself.
+  `node harness/qexec/qexec.mjs list` shows `queued`, `running` and `interrupted` tasks. The waiting is done by the qexec
+  process, so closing its session or rebooting interrupts the task: `qexec.mjs resume <id>` starts it again.
 - **`ask "question"`**, `cat log | ask "what failed?"`, `ask --image shot.png "what is wrong?"`, `ask --claude …`.
 - **Web chat**: open `http://<desktop-tailscale-ip>:8080/upstream/heavy/` and sign in with any user name and the API
   key as the password. The model can search the web
@@ -208,9 +228,10 @@ Update later with `git pull`: hooks and skills point into the repo.
   reaches executors through environment variables, never the command line. Copies you create on purpose: Continue
   keeps it in `~/.continue/.env` (mode 600, or in `config.yaml` with `--inline-key`), and the web UI keeps it in
   the browser where you entered it.
-- llama-server binds to 127.0.0.1 and the Tailscale address only, and the firewall rule is limited to the Tailscale
-  interface and range. Model and tool calls need the key; `/health` and the web UI page itself are open to anyone on
-  your tailnet, so share the tailnet only with devices you trust.
+- llama-swap and llama-server listen on 127.0.0.1 only; `tailscale serve` makes llama-swap reachable from your tailnet.
+  Models, logs, metrics and the web chat need the key. `/health` and llama-swap's own page `/ui/` open without it, so
+  share the tailnet only with devices you trust. `llmctl.ps1`, the way without the manager, also listens on the
+  Tailscale address; the firewall rule limits that to the Tailscale interface and range.
 - `web_fetch` refuses localhost, private, link-local and Tailscale addresses, also after redirects and at connect
   time, so the model cannot reach services on your machines through it.
 - **The executors are not sandboxed.** Qwen Code runs with `--approval-mode yolo` and the Sonnet fallback may use
@@ -225,15 +246,17 @@ Update later with `git pull`: hooks and skills point into the repo.
 - Processes started from Claude Code's shell tool on Windows live in a job object and are killed later. Start the
   server with the shortcut (or via `Win32_Process.Create`), not from an agent's shell.
 - Pressing Cancel in the Windows "allow access" dialog silently adds inbound block rules.
-- With MCP enabled, llama-server b12034 sent a `--cors-origins` list verbatim as one header; the same-origin web UI
-  does not need it, so it is not set.
+- llama-server with a narrow `--cors-origins` also checks the Host header, so requests that arrive under the desktop's
+  Tailscale address get 403. Behind llama-swap it therefore runs with `*`, and llama-swap limits the browser origins.
+- An NVIDIA driver profile does not tell a game from other programs: Chrome, Explorer and Discord have one too.
+- `taskkill` without `/f` does nothing to a windowless llama-server, so unloading would take 10 s instead of 1.
 - DuckDuckGo may answer with a bot check after many searches in a row; `web_search` reports it and works again later.
 
 ## Credits
 
 The `shunt` idea comes from Spotify's [shunt plugin](https://github.com/spotify/portal-ai-plugins/tree/main/plugins/shunt).
-Built on [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen Code](https://github.com/QwenLM/qwen-code),
-[unsloth GGUFs](https://huggingface.co/unsloth), [Tailscale](https://tailscale.com) and
+Built on [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-swap](https://github.com/mostlygeek/llama-swap), [Qwen Code](https://github.com/QwenLM/qwen-code),
+[ggml-org GGUFs](https://huggingface.co/ggml-org), [Tailscale](https://tailscale.com) and
 [Continue](https://github.com/continuedev/continue). Most of the code was written with Claude Code.
 
 ## License
