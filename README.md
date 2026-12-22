@@ -124,7 +124,9 @@ Tailscale and Claude Code, and asks the model a first question. The download sto
 restart. The list of files is [server/catalog.json](server/catalog.json). The program is not signed, so Smart App Control
 in Windows 11, where it is on, may refuse to start it.
 
-A second Windows computer becomes a client the same way: choose "Клиент" and accept it on the desktop, as in step 3.
+A second Windows computer becomes a client the same way: choose "Клиент" and accept it on the desktop, as in step 3. It gets
+the hooks, the skills, Qwen Code, `ask` (open a new terminal) and notifications about finished tasks. PowerShell 5.1 sends
+Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF8` first or use `cmd`.
 
 <details><summary>By hand</summary>
 
@@ -201,9 +203,7 @@ node harness/lib/backend.mjs --fresh   # expect: qwen4-35b-a3b @ http://127.0.0.
 
 Start a new Claude Code session: the status line shows `● Qwen`.
 
-Optional on the desktop: `ask` reads `~/.llm-harness/client.json`
-(`{"url": "http://127.0.0.1:8080", "model": "qwen4-35b-a3b", "keyFile": "C:\\llm\\secrets\\api-key.txt"}`) and runs as
-`node client/ask.mjs "question"`; Continue is set up with
+Optional on the desktop: `node client/ask.mjs "question"` asks the model from a terminal; Continue is set up with
 `node client/install-continue.mjs --url http://127.0.0.1:8080 --key-file C:\llm\secrets\api-key.txt`.
 
 ### 3. Laptop (macOS, Apple silicon)
@@ -286,7 +286,7 @@ node client/install-continue.mjs                             # optional: Continu
 |---|---|---|
 | `C:\llm\server.json` | desktop | llama-server settings (deployed from `server/server.json`). Optional for the manager: `idleUnloadSeconds` (300), `gameCooldownSeconds` (120), `swapBin` |
 | `~/.llm-harness/config.json` | both | endpoint(s) for hooks, qexec and shunt: `url`, `model`, `keyFile` / `keyCommand` / `keyEnv` |
-| `~/.llm-harness/client.json` | both | endpoint for `ask` and the Continue installer |
+| `~/.llm-harness/client.json` | both | endpoint for the Continue installer and, if it is there, for `ask` instead of the one in `config.json` |
 | `harness/hooks/delegation-policy.md` | both | what Claude delegates while the local model is up |
 | `~/.continue/config.yaml`, `.env` | both | Continue, written by `client/install-continue.mjs` |
 

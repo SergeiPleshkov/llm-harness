@@ -5,19 +5,20 @@
 //   cat file | ask "summarize this"        piped input goes before the question
 //   ask --image shot.png "what is wrong here?"
 //   options: --think (reason first), --claude (skip the local model), --system "<text>"
-// Config: ~/.llm-harness/client.json {"url", "model", "keyFile" | "keyCommand"}; ASK_URL / ASK_KEY override it.
+// Config: ~/.llm-harness/client.json {"url", "model", "keyFile" | "keyCommand" | "keyEnv"}, without it the first endpoint of
+// ~/.llm-harness/config.json, which has the same fields; ASK_URL / ASK_KEY override it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execSync, spawn } from 'node:child_process';
 
-const CONFIG = path.join(os.homedir(), '.llm-harness', 'client.json');
+const HOME = path.join(os.homedir(), '.llm-harness');
 const DEFAULTS = { url: 'http://127.0.0.1:8080', model: 'qwen4-35b-a3b', fallbackModel: 'haiku', probeTimeoutMs: 3000 };
 const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 function loadConfig() {
-  let c = {};
-  try { c = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { /* defaults */ }
+  const read = (name) => { try { return JSON.parse(fs.readFileSync(path.join(HOME, name), 'utf8')); } catch { return null; } };
+  const c = read('client.json') ?? read('config.json')?.endpoints?.[0];
   const cfg = { ...DEFAULTS, ...c };
   if (process.env.ASK_URL) cfg.url = process.env.ASK_URL;
   return cfg;
@@ -25,6 +26,7 @@ function loadConfig() {
 
 function readKey(cfg) {
   if (process.env.ASK_KEY) return process.env.ASK_KEY.trim();
+  if (cfg.keyEnv) return (process.env[cfg.keyEnv] ?? '').trim();
   if (cfg.keyCommand) return execSync(cfg.keyCommand, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   if (cfg.keyFile) return fs.readFileSync(cfg.keyFile.replace(/^~/, os.homedir()), 'utf8').split(/\r?\n/)[0].trim();
   return '';

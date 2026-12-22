@@ -22,10 +22,10 @@ pub fn unpack(folder: &Path) -> Result<(), String> {
     write(VERSION_FILE, env!("CARGO_PKG_VERSION").as_bytes())
 }
 
-/// After an update of the program. A computer that was set up from a clone of the repository has no such folder.
-pub fn refresh(folder: &Path) -> Result<(), String> {
+/// After an update of the program; true if the files were written anew. A computer that was set up from a clone of the repository has no such folder.
+pub fn refresh(folder: &Path) -> Result<bool, String> {
     match std::fs::read_to_string(folder.join(VERSION_FILE)) {
-        Ok(version) if version != env!("CARGO_PKG_VERSION") => unpack(folder),
-        _ => Ok(()),
+        Ok(version) if version != env!("CARGO_PKG_VERSION") => unpack(folder).map(|()| true),
+        _ => Ok(false),
     }
 }

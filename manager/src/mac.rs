@@ -16,7 +16,6 @@ use std::process::Command;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const ASK: bool = true;
 /// Reads the key from the Keychain; the hooks and skills run the same command.
 const KEY_COMMAND: &str = "security find-generic-password -a \"$USER\" -s llm-harness -w";
 
@@ -29,6 +28,11 @@ pub fn shell(command: &str) -> Command {
     let mut shell = Command::new("/bin/zsh");
     shell.args(["-lc", command]);
     shell
+}
+
+/// Installs `ask` for the Terminal; to be run in the folder of the scripts.
+pub fn install_ask(url: &str, model: &str) -> Command {
+    shell(&format!("LLM_MODEL=\"{model}\" sh client/install-mac.sh \"{url}\""))
 }
 
 pub fn store_key(key: &str) -> Result<(), String> {

@@ -5,9 +5,12 @@ use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::core::HSTRING;
 
-/// `ask` for the Terminal is a script for sh.
-pub const ASK: bool = false;
+/// The same as in client/install-windows.ps1.
+const APP_ID: &str = "SergeiPleshkov.LLMManager";
 
 fn variable(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
@@ -49,5 +52,28 @@ pub fn shell(command: &str) -> Command {
     cmd
 }
 
-/// The tray shows the state; there are no messages about finished tasks yet.
-pub fn notify(_title: &str, _body: &str) {}
+/// client/install-windows.ps1 has put `ask` into the PATH, and it reads the config of the harness. This only starts it.
+pub fn install_ask(_url: &str, _model: &str) -> Command {
+    shell(&format!("\"{}\" --help", folder().join("bin").join("ask.cmd").display()))
+}
+
+/// Windows itself holds notifications back during a game in full screen.
+pub fn notify(title: &str, body: &str) {
+    let show = || {
+        let text = format!("<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>", xml(title), xml(body));
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(text))?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
+    };
+    let shown: windows::core::Result<()> = show();
+    if let Err(e) = shown {
+        crate::client::log(&format!("notification: {e}"));
+    }
+}
+
+/// Titles of tasks are free text. XML allows no control characters at all.
+fn xml(text: &str) -> String {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}

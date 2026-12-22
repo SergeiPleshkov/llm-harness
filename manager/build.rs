@@ -17,7 +17,7 @@ fn main() {
 fn list_files() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut names = Vec::new();
-    for name in ["install.mjs", "package.json", "LICENSE", "harness", "client", "server"] {
+    for name in ["install.mjs", "package.json", "LICENSE", "harness", "client", "server", "manager/ui/llm-manager.png"] {
         println!("cargo:rerun-if-changed={}", repository.join(name).display());
         collect(repository, name, &mut names);
     }

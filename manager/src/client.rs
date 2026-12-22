@@ -28,7 +28,6 @@ pub fn home() -> PathBuf {
 }
 
 /// ~/.llm-harness/logs/manager.log, a few lines per start.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn log(text: &str) {
     let folder = home().join("logs");
     let _ = std::fs::create_dir_all(&folder);
@@ -392,11 +391,10 @@ fn set_up(url: &str, key: &str, served: &Value, publish: &impl Fn(View)) -> Step
     }
     let harness = os::harness();
     steps.extend(claude_code(&harness, &format!("node install.mjs --remote \"{url}\""), show));
-    if os::ASK && steps.iter().all(|(_, r)| r.is_ok()) {
+    if steps.iter().all(|(_, r)| r.is_ok()) {
         let model = served["model"].as_str().unwrap_or(MODEL);
-        let install = format!("LLM_MODEL=\"{model}\" sh client/install-mac.sh \"{url}\"");
-        let ask = output(os::shell(&install).current_dir(&harness)).map(drop).map_err(short("ask не установилась"));
-        steps.push(("Команда ask в Терминале", ask));
+        let ask = output(os::install_ask(url, model).current_dir(&harness)).map(drop).map_err(short("ask не установилась"));
+        steps.push(("Команда ask в терминале", ask));
     }
     steps
 }

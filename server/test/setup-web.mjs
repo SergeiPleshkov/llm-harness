@@ -1,7 +1,7 @@
 // Stands in for the download sites and for the desktop in setup-e2e.ps1.
 //   node setup-web.mjs files <folder>   makes a small file for every file of catalog.json, writes a catalog for them and
 //                                       serves them slowly, so that a download can be interrupted
-//   node setup-web.mjs desktop          the desktop's port 8081, which accepts every client
+//   node setup-web.mjs desktop          the desktop's port 8081, which accepts every client, and a model on 8080
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -17,6 +17,15 @@ if (mode === 'desktop') {
     if (!paired) { res.statusCode = 401; return res.end(); }
     res.end(JSON.stringify({ state: 'ready', title: 'Работает', text: 'gemma-4-12b', button: 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows: [['Правка парсера', 'идёт 3 мин']] }));
   }).listen(8081, '127.0.0.1');
+  // The model repeats the question.
+  http.createServer(async (req, res) => {
+    if (req.url === '/health') return res.end('{}');
+    if (req.headers.authorization !== 'Bearer e2e-Key_1') { res.statusCode = 401; return res.end(); }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { model, messages } = JSON.parse(body);
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: `${model}: ${messages.at(-1).content}` } }] })}\n\ndata: [DONE]\n\n`);
+  }).listen(8080, '127.0.0.1');
 } else {
   const catalog = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'catalog.json'), 'utf8'));
   const port = 18099;
