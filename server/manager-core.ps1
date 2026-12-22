@@ -71,7 +71,12 @@ function New-SwapConfig($cfg, [string]$Root, [string]$McpConfigPath) {
   $ttl = 300
   if ($null -ne $cfg.idleUnloadSeconds) { $ttl = [int]$cfg.idleUnloadSeconds }
   $useMtp = [bool]$cfg.mtp.enabled
-  $command = Join-CommandLine (@($cfg.bin) + (Get-ServerArgs $cfg '127.0.0.1' '${PORT}' $useMtp $McpConfigPath))
+  # With any narrower --cors-origins llama-server also checks the Host header, and the laptop's requests carry the
+  # desktop's Tailscale address: they would get 403. llama-swap limits the origins instead (security.cors below), and
+  # both servers require the API key.
+  $behindSwap = $cfg.PSObject.Copy()
+  $behindSwap | Add-Member -NotePropertyName corsOrigin -NotePropertyValue '*' -Force
+  $command = Join-CommandLine (@($cfg.bin) + (Get-ServerArgs $behindSwap '127.0.0.1' '${PORT}' $useMtp $McpConfigPath))
   $swap = [ordered]@{
     healthCheckTimeout = 300
     includeAliasesInList = $true

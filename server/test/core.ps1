@@ -21,11 +21,15 @@ Check 'the llama-server command line is unchanged' $line ('-m C:\llm\models\qwen
   '--reasoning-budget-message "I have thought long enough and must answer now with what I have." --cache-ram 4096 ' +
   '--spec-type draft-mtp --spec-draft-model C:\llm\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf --spec-draft-n-max 2 --mcp-servers-config C:\llm\run\mcp.json')
 
+$cfg | Add-Member corsOrigin 'http://tauri.localhost'
 $swap = New-SwapConfig $cfg $server '' | ConvertTo-Json -Depth 8 | ConvertFrom-Json
 Check 'swap: the model starts on the port llama-swap picks' ($swap.models.heavy.cmd -like 'C:\llm\bin\b13001\llama-server.exe -m * --host 127.0.0.1 --port ${PORT} *') 'True'
 Check 'swap: the old model name still works' $swap.models.heavy.aliases[0] 'qwen4-35b-a3b'
 Check 'swap: idle models unload' $swap.models.heavy.ttl 300
 Check 'swap: the model is stopped by force' $swap.models.heavy.cmdStop 'taskkill /f /t /pid ${PID}'
+Check 'swap: the laptop is not refused for its Host header' ($swap.models.heavy.cmd -like '* --cors-origins `**') 'True'
+Check 'swap: only the configured origin is allowed' ($swap.security.cors.allowedOrigins -join ',') 'http://tauri.localhost'
+Check 'swap: server.json settings are left alone' $cfg.corsOrigin 'http://tauri.localhost'
 Check 'swap: no GPU polling' $swap.performance.disabled 'True'
 Check 'swap: the key is not written to the file' $swap.apiKeys[0] '${env.LLM_API_KEY}'
 
