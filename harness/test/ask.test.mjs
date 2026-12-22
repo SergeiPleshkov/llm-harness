@@ -34,9 +34,9 @@ const UP = `http://127.0.0.1:${server.address().port}`;
 const DOWN = 'http://127.0.0.1:9';
 after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
 
-function ask(args, { url = UP, input = null } = {}) {
+function ask(args, { url = UP, key = 'k1', input = null } = {}) {
   return new Promise((resolve) => {
-    const env = { ...process.env, HOME: home, USERPROFILE: home, ASK_URL: url, ASK_KEY: 'k1', ASK_CLAUDE: FAKE_CLAUDE };
+    const env = { ...process.env, HOME: home, USERPROFILE: home, ASK_URL: url, ASK_KEY: key, ASK_CLAUDE: FAKE_CLAUDE };
     const c = spawn(process.execPath, [ASK, ...args], { env, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     c.stdout.on('data', (d) => { stdout += d; });
@@ -92,4 +92,17 @@ test('image question with the desktop down fails instead of falling back', async
   const r = await ask(['--image', img, 'what is this?'], { url: DOWN });
   assert.equal(r.code, 1);
   assert.match(r.stderr, /image questions need it/);
+});
+
+test('without client.json the first endpoint of the harness is used', async () => {
+  mode = 'ok';
+  const folder = path.join(home, '.llm-harness');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'key.txt'), 'k2\n');
+  fs.writeFileSync(path.join(folder, 'config.json'), JSON.stringify({ endpoints: [{ url: UP, model: 'gemma', keyFile: path.join(folder, 'key.txt') }] }));
+  const r = await ask(['hi'], { url: '', key: '' });
+  assert.equal(r.stdout, 'Hello world\n');
+  assert.equal(lastRequest.auth, 'Bearer k2');
+  assert.equal(lastRequest.body.model, 'gemma');
+  fs.rmSync(folder, { recursive: true });
 });

@@ -143,8 +143,10 @@ fn run(role: Option<Role>, root: PathBuf, tray_only: bool) -> Result<(), Box<dyn
                 Watcher::new(root, asked).run(received, publish);
             }
             Role::Client => {
-                if let Err(e) = files::refresh(&laptop::harness()) {
-                    client::log(&format!("could not refresh the scripts: {e}"));
+                let harness = laptop::harness();
+                let refreshed = files::refresh(&harness).and_then(|new| if new { win::install_client(harness.parent().unwrap()) } else { Ok(()) });
+                if let Err(e) = refreshed {
+                    client::log(&format!("could not refresh the installation: {e}"));
                 }
                 client::Client::new(asked).run(received, publish);
             }
@@ -164,7 +166,7 @@ fn run(role: Option<Role>, root: PathBuf, tray_only: bool) -> Result<(), Box<dyn
 /// The laptop's side.
 #[cfg(not(windows))]
 fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+    laptop::prepare_windows(slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into())).select()?;
     let (commands, received) = channel();
     laptop::place_icon();
     let icon = MenuBarIcon::new()?;

@@ -155,6 +155,9 @@ try {
   await waitFor('the low window opens', () => windows() === '1', 8);
   await sleep(1000);
   if (frame()[1] !== y) throw new Error(`the low window opened in another place: ${frame()}`);
+  const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));
+  if (jumps.length) throw new Error(`the window is seen in another place first: ${jumps.join('; ')}`);
+  console.log('ok   the window appears in its place at once');
   rows = [...all, ...all, ...all, ...all];
   await waitFor('with many tasks it is higher', () => frame()[3] > high + 60, 8);
   if (frame()[1] !== y) throw new Error(`the window moved: ${frame()}`);

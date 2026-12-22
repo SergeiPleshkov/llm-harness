@@ -165,8 +165,29 @@ try {
   Assert 'the client has the key' ((Get-Content $endpoint.keyFile -Raw) -eq 'e2e-Key_1')
   Push-Button 'Готово'
   Wait-For 'the client shows the state of the desktop' { (Get-WindowText) -match 'Правка парсера' }
+
+  # What a new terminal gets.
+  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+  Assert 'ask is in the PATH once' (@($env:Path -split ';' -like '*LLM Manager\bin').Count -eq 1)
+  Assert 'ask works in PowerShell' ("$(ask 'what is this?')" -eq 'gemma-4-12b: what is this?')
+  Assert 'ask works in cmd' ("$(cmd /c 'echo a log| ask "what failed?"')" -match 'a log.*what failed')
+
+  # A finished task, as qexec writes it.
+  New-Item -ItemType Directory -Force "$HOME\.llm-harness\logs" | Out-Null
+  [IO.File]::AppendAllText("$HOME\.llm-harness\logs\delegations.jsonl", '{"title":"Правка <a> & b","verifyPassed":true,"files":4,"added":120,"deleted":35}' + "`n")
+  [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+  Wait-For 'a notification says that a task is done' {
+    $toasts = [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('SergeiPleshkov.LLMManager')
+    ($toasts | ForEach-Object { $_.Content.GetXml() }) -match 'Правка &lt;a&gt; &amp; b.*проверка прошла'
+  }
+  Get-Content "$HOME\.llm-harness\logs\manager.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "     $_" }
+
+  # An update from a version without these.
   Stop-Manager
+  Remove-Item "$env:LOCALAPPDATA\LLM Manager\bin" -Recurse
+  '1.2.0' | Set-Content "$env:LOCALAPPDATA\LLM Manager\harness\.version" -NoNewline
   Start-Process "$env:LOCALAPPDATA\LLM Manager\llm-manager.exe" '--client'
+  Wait-For 'an update brings ask' { Test-Path "$env:LOCALAPPDATA\LLM Manager\bin\ask.cmd" }
   Wait-For 'the installed client connects by itself' { (Get-WindowText) -match 'Правка парсера' }
   $old = (Get-Process llm-manager).Id
   $env:LLM_MANAGER_EXE = $Exe

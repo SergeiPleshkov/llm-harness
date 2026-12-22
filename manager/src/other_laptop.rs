@@ -4,8 +4,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Command;
 
-pub const ASK: bool = true;
-
 pub fn key_source() -> Value {
     json!({ "keyCommand": "cat \"$LLM_HARNESS_HOME/key\"" })
 }
@@ -13,6 +11,9 @@ pub fn shell(command: &str) -> Command {
     let mut shell = Command::new("/bin/bash");
     shell.args(["-lc", command]);
     shell
+}
+pub fn install_ask(url: &str, model: &str) -> Command {
+    shell(&format!("LLM_MODEL=\"{model}\" sh client/install-mac.sh \"{url}\""))
 }
 
 pub fn store_key(key: &str) -> Result<(), String> {
@@ -31,6 +32,9 @@ pub fn at_login() -> bool {
 pub fn set_at_login(_on: bool) {}
 pub fn refresh_at_login() {}
 pub fn place_icon() {}
+pub fn prepare_windows(selector: slint::BackendSelector) -> slint::BackendSelector {
+    selector
+}
 pub fn in_front(_window: isize) -> bool {
     true
 }
