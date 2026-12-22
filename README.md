@@ -30,6 +30,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **LLM Manager**: a tray program on the desktop. Models load on request and unload after 5 idle minutes. When a game
   starts, the model is unloaded at once and requests are refused until 2 minutes after the game closes. One button frees
   the GPU for anything else. The window lists the `qexec` tasks of both machines.
+- **LLM Manager for the Mac**: the same window under an icon in the menu bar. It shows whether a model runs, a game is on
+  or tasks wait, frees the desktop's GPU, says when a task is done, and sets up a new laptop.
 
 ## How it works
 
@@ -95,13 +97,14 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `harness/qexec/`, `harness/shunt/`, `harness/gen/` | the delegation tools and the picture, video and 3D generator; `harness/skills/` tells Claude how to use them |
 | `harness/lib/backend.mjs` | finds a healthy endpoint, cached for 30 s |
 | `harness/lib/queue.mjs` | waiting for a game to end, one task at a time, reports to LLM Manager |
-| `client/` | `ask`, the laptop installer for it, the Continue installer |
+| `client/` | `install.sh` puts LLM Manager on a Mac; `ask`, its installer, the Continue installer |
 | `install.mjs` | installs hooks, status line and skills into `~/.claude` (`--uninstall` reverts) |
 | `tools/llm-discovery.ps1` | read-only survey of a Windows machine before you start |
 
 Everything except LLM Manager is plain Node (20+, no dependencies; 22+ to run the tests) or Windows PowerShell 5.1.
 `npm test` runs the test suite. LLM Manager needs no compiler on the desktop: GitHub Actions builds it and publishes a
-release when the version in `manager/Cargo.toml` changes. `cargo test` in `manager/` also works on macOS and Linux.
+release when the version in `manager/Cargo.toml` changes. `cargo test` in `manager/` also works on macOS and Linux;
+`manager/bundle-mac.sh` packs the application for the Mac.
 
 ## Setup
 
@@ -183,7 +186,23 @@ Optional on the desktop: `ask` reads `~/.llm-harness/client.json`
 `node client/ask.mjs "question"`; Continue is set up with
 `node client/install-continue.mjs --url http://127.0.0.1:8080 --key-file C:\llm\secrets\api-key.txt`.
 
-### 3. Laptop (macOS)
+### 3. Laptop (macOS, Apple silicon)
+
+Needs [Tailscale](https://tailscale.com), Node 22+ and Claude Code signed in. Leave LLM Manager running on the desktop and
+paste this into the Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SergeiPleshkov/llm-harness/main/client/install.sh | sh
+```
+
+LLM Manager opens, finds the desktop in your tailnet and asks it for the key. Compare the code and press "Подключить" on
+the desktop. The key goes into the Keychain; then the hooks, the skills, Qwen Code and `ask` are installed. A laptop that is
+set up already only gets the icon.
+
+The application has no Apple developer signature. macOS blocks such programs when a browser downloads them, so use the
+command and not the zip from the releases page.
+
+<details><summary>By hand, without the application</summary>
 
 Needs Node 22+, git and Claude Code signed in. Put the API key into the Keychain (paste it when asked):
 
@@ -203,9 +222,13 @@ sh client/install-mac.sh http://<desktop-tailscale-ip>:8080  # the ask command
 node client/install-continue.mjs                             # optional: Continue chat on Qwen
 ```
 
+</details>
+
 ### 4. Updating
 
-- **Both machines**: `git pull` in the repo; hooks and skills point into it.
+- **Laptop with LLM Manager**: run the command from step 3 again. If you installed by hand from a clone, the hooks point
+  there: `git pull` in it too.
+- **Desktop and a laptop set up by hand**: `git pull` in the repo; hooks and skills point into it.
 - **Desktop**, when `server/` changed: run `server\install-shortcuts.ps1` again (step 1.7). Choose "Выход" in the tray
   first and open LLM Manager afterwards.
 - **After a change of model**: run `node client/install-continue.mjs` again (with `--inline-key` if you used it before).
@@ -256,8 +279,10 @@ node client/install-continue.mjs                             # optional: Continu
   Models, logs, metrics and the web chat need the key. `/health` and llama-swap's own page `/ui/` open without it, so
   share the tailnet only with devices you trust. `llmctl.ps1`, the way without the manager, also listens on the
   Tailscale address; the firewall rule limits that to the Tailscale interface and range.
-- LLM Manager takes the state of `qexec` tasks (title and state, nothing else) on the next port, 8081, in the same way:
-  127.0.0.1 plus `tailscale serve`, and only with the key.
+- LLM Manager listens on the next port, 8081, in the same way: 127.0.0.1 plus `tailscale serve`. With the key it takes the
+  title and state of `qexec` tasks, tells what its window shows, and accepts the window's button. Without the key any device
+  in the tailnet can only see that it is there and ask to be connected: that opens a question on the desktop, never during a
+  game, and the key is sent after you press "Подключить".
 - `web_fetch` refuses localhost, private, link-local and Tailscale addresses, also after redirects and at connect
   time, so the model cannot reach services on your machines through it.
 - **The executors are not sandboxed.** Qwen Code runs with `--approval-mode yolo` and the Sonnet fallback may use

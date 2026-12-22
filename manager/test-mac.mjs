@@ -37,16 +37,41 @@ async function waitFor(what, test, seconds = 20) {
   shot('timeout');
   throw new Error(`timed out: ${what}`);
 }
-const shot = (name) => spawnSync('screencapture', ['-x', path.join(shots, `${name}.png`)]);
-const script = (text) => spawnSync('osascript', ['-e', `tell application "System Events" to tell process "llm-manager" to ${text}`], { encoding: 'utf8', timeout: 20000 });
-const press = (name) => { const r = script(`click (first button of window 1 whose name is "${name}" or description is "${name}")`); if (r.status) console.log(`     ${name}: ${r.stderr.trim()}`); return r.status === 0; };
+const shot = (name) => {
+  const file = path.join(shots, `${name}.png`);
+  spawnSync('screencapture', ['-x', file]);
+  if (process.env.SHOTS_IN_LOG) { // for a look at them where artifacts cannot be downloaded
+    spawnSync('sips', ['-Z', '1000', '-s', 'format', 'jpeg', '-s', 'formatOptions', '60', file, '--out', '/tmp/shot.jpg']);
+    console.log(`SHOT ${name} ${fs.readFileSync('/tmp/shot.jpg').toString('base64')}`);
+  }
+};
+// Every element is looked at: the window's buttons are inside its groups.
+const press = (name) => {
+  const r = spawnSync('osascript', ['-e', `tell application "System Events" to tell process "llm-manager"
+    repeat with e in (get entire contents of window 1)
+      try
+        if role of e is "AXButton" and ((name of e as text) is "${name}" or (description of e as text) is "${name}" or (title of e as text) is "${name}") then
+          perform action "AXPress" of e
+          return "pressed"
+        end if
+      end try
+    end repeat
+    set found to ""
+    repeat with e in (get entire contents of window 1)
+      try
+        set found to found & (role of e as text) & " " & (description of e as text) & " | "
+      end try
+    end repeat
+    return found
+  end tell`], { encoding: 'utf8', timeout: 30000 });
+  if (r.stdout.trim() !== 'pressed') console.log(`     ${name}: ${r.stdout.trim()} ${r.stderr.trim()}`);
+};
 
 const zip = path.resolve(import.meta.dirname, 'target/llm-manager-mac.zip');
 console.log(execFileSync('sh', [path.resolve(import.meta.dirname, '../client/install.sh')], { encoding: 'utf8', env: { ...process.env, LLM_MANAGER_ZIP: zip } }));
 try {
   await sleep(5000);
   shot('1-found');
-  console.log(script('get entire contents of window 1').stdout);
   await waitFor('the button connects', async () => { if (!pairName) press('Подключить'); await sleep(1500); return pairName; }, 40);
   shot('2-pairing');
   accept = true;
