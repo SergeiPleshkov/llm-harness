@@ -102,5 +102,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' manager/Cargo.toml | head -1)
           tag="manager-v$version"
           if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already released"; exit 0; fi
+          awk -v version="$version" '/^## /{ on = ($2 == version); next } on' CHANGELOG.md > notes.md
+          printf '\nBuilt from %s by GitHub Actions.\n' "$GITHUB_SHA" >> notes.md
           gh release create "$tag" built/manager/target/release/llm-manager.exe built-mac/manager/target/llm-manager-mac.zip --target "$GITHUB_SHA" \
-            --title "LLM Manager $version" --notes "Built from $GITHUB_SHA by GitHub Actions."
+            --title "LLM Manager $version" --notes-file notes.md

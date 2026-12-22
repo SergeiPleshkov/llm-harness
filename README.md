@@ -3,7 +3,9 @@
 Claude Code (on a Claude subscription) plans, decides and reviews; a local **Qwen4-35B-A3B** on your own GPU does the
 bulk work: implementing planned changes, writing tests, reading huge files and logs. It works on the desktop that
 runs the model and on a laptop over Tailscale. Everything falls back to Claude when the desktop is off, and while a game
-runs on it delegated tasks wait for the game to end.
+runs on it delegated tasks wait for the game to end. A card with less memory can run Gemma 4 12B instead.
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 Claude Code talks to one model provider per session, so the harness does not point Claude Code at the local model.
 It keeps Claude Code on the subscription and hands work to a separate executor (Qwen Code) through skills and hooks.
@@ -30,15 +32,16 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **LLM Manager**: a tray program on the desktop. Models load on request and unload after 5 idle minutes. When a game
   starts, the model is unloaded at once and requests are refused until 2 minutes after the game closes. One button frees
   the GPU for anything else. The window lists the `qexec` tasks of both machines.
-- **LLM Manager for the Mac**: the same window under an icon in the menu bar. It shows whether a model runs, a game is on
-  or tasks wait, frees the desktop's GPU, says when a task is done, and sets up a new laptop.
+- **LLM Manager on a client** (a Mac or another Windows computer): the same window under an icon in the menu bar or the
+  tray. It shows whether a model runs, a game is on or tasks wait, frees the desktop's GPU, says when a task is done, and
+  sets up a new client.
 
 ## How it works
 
 ```mermaid
 flowchart TB
   Claude[("Claude (subscription)<br/>plans, decides, reviews")]
-  subgraph Laptop["Laptop (macOS)"]
+  subgraph Laptop["Laptop (macOS or Windows)"]
     CCL["Claude Code"] -- qexec --> QCL["Qwen Code"]
     ASK["ask, Continue, browser"]
   end
@@ -97,14 +100,14 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `harness/qexec/`, `harness/shunt/`, `harness/gen/` | the delegation tools and the picture, video and 3D generator; `harness/skills/` tells Claude how to use them |
 | `harness/lib/backend.mjs` | finds a healthy endpoint, cached for 30 s |
 | `harness/lib/queue.mjs` | waiting for a game to end, one task at a time, reports to LLM Manager |
-| `client/` | `install.sh` puts LLM Manager on a Mac; `ask`, its installer, the Continue installer |
+| `client/` | `install.sh` puts LLM Manager on a Mac, `install-windows.ps1` (called by the program) on a Windows client; `ask`, its installer for the Mac, the Continue installer |
 | `install.ps1` | installs or updates LLM Manager on Windows |
 | `install.mjs` | installs hooks, status line and skills into `~/.claude` (`--uninstall` reverts) |
 | `tools/llm-discovery.ps1` | read-only survey of a Windows machine before you start |
 
 Everything except LLM Manager is plain Node (20+, no dependencies; 22+ to run the tests) or Windows PowerShell 5.1.
 `npm test` runs the test suite. LLM Manager needs no compiler on the desktop: GitHub Actions builds it and publishes a
-release when the version in `manager/Cargo.toml` changes. `cargo test` in `manager/` also works on macOS and Linux;
+release when the version in `manager/Cargo.toml` changes, with the notes from [CHANGELOG.md](CHANGELOG.md). `cargo test` in `manager/` also works on macOS and Linux;
 `manager/bundle-mac.sh` packs the application for the Mac.
 
 ## Setup
@@ -134,8 +137,8 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
 2. Download a CUDA build of llama.cpp from its [releases](https://github.com/ggml-org/llama.cpp/releases)
    (`llama-<build>-bin-win-cuda-<ver>-x64.zip` and the matching `cudart-…` zip) and unpack both into
    `C:\llm\bin\<build>` (the path in `server.json`).
-3. Download the model files listed in [server/server.json](server/server.json) into `C:\llm\models` (the MTP draft is
-   in the `MTP/` folder of the model repository; `server.json` has one entry per model under `profiles`, and
+3. Download the model files listed in [server/server.json](server/server.json) into `C:\llm\models` (their
+   exact addresses and SHA-256 are in [server/catalog.json](server/catalog.json); `server.json` has one entry per model under `profiles`, and
    `llmctl.ps1 up -Profile <name>` starts another one).
 4. Create the API key, readable only by you (PowerShell):
    ```powershell
@@ -144,7 +147,8 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
    [IO.File]::WriteAllText('C:\llm\secrets\api-key.txt', [Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_'))
    icacls C:\llm\secrets\api-key.txt /inheritance:r /grant:r "$($env:USERNAME):F"
    ```
-5. Allow port 8080 from Tailscale only (PowerShell as administrator):
+5. Only if you want to run the model without LLM Manager, through `llmctl.ps1`: allow port 8080 from Tailscale only
+   (PowerShell as administrator). With LLM Manager nothing listens outside 127.0.0.1, and `tailscale serve` needs no rule.
    ```powershell
    New-NetFirewallRule -DisplayName "llm-server 8080 (Tailscale only)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -RemoteAddress 100.64.0.0/10 -InterfaceAlias Tailscale
    ```
@@ -260,8 +264,8 @@ node client/install-continue.mjs                             # optional: Continu
   first and open LLM Manager afterwards.
 - **After a change of model**: run `node client/install-continue.mjs` again (with `--inline-key` if you used it before).
   On a laptop, `bash client/update-mac.sh` moves an install from the time of Qwen3.8 to the current model.
-- **`ask` on the laptop** is a copy: run `sh client/install-mac.sh http://<desktop-tailscale-ip>:8080` when `client/ask.mjs`
-  changed.
+- **`ask` on a Mac** is a copy that updates of LLM Manager do not touch: run `sh client/install-mac.sh http://<desktop-tailscale-ip>:8080` when `client/ask.mjs`
+  changed. On a Windows client it is updated with LLM Manager.
 
 ## Using it
 
@@ -291,14 +295,15 @@ node client/install-continue.mjs                             # optional: Continu
 | File | Machine | Purpose |
 |---|---|---|
 | `C:\llm\server.json` | desktop | llama-server settings (deployed from `server/server.json`). Optional for the manager: `idleUnloadSeconds` (300), `gameCooldownSeconds` (120), `swapBin` |
-| `~/.llm-harness/config.json` | both | endpoint(s) for hooks, qexec and shunt: `url`, `model`, `keyFile` / `keyCommand` / `keyEnv` |
+| `~/.llm-harness/config.json` | both | endpoint(s) for hooks, qexec, shunt, gen and `ask`: `url`, `model`, `keyFile` / `keyCommand` / `keyEnv`; optional `context` (the slot size, for the limits of Qwen Code) and `tasksUrl` (LLM Manager's task list, by default the next port) |
 | `~/.llm-harness/client.json` | both | endpoint for the Continue installer and, if it is there, for `ask` instead of the one in `config.json` |
 | `harness/hooks/delegation-policy.md` | both | what Claude delegates while the local model is up |
 | `~/.continue/config.yaml`, `.env` | both | Continue, written by `client/install-continue.mjs` |
 
 ## Security
 
-- No secrets in the repo. The key lives in a file readable only by you (desktop) or in the Keychain (laptop) and
+- No secrets in the repo. The key lives in a file readable only by you (`C:\llm\secrets\api-key.txt` on the desktop,
+  `~/.llm-harness/api-key.txt` on a Windows client) or in the Keychain (Mac) and
   reaches executors through environment variables, never the command line. Copies you create on purpose: Continue
   keeps it in `~/.continue/.env` (mode 600, or in `config.yaml` with `--inline-key`), and the web UI keeps it in
   the browser where you entered it.
