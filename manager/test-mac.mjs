@@ -58,8 +58,10 @@ const shot = (name) => {
   }
 };
 // Every element is looked at: the window's buttons are inside its groups.
+// The list of elements can change while it is read, so it is looked through more than once.
 const press = (name) => {
-  const r = spawnSync('osascript', ['-e', `tell application "System Events" to tell process "llm-manager"
+  let r;
+  for (let i = 0; i < 4 && r?.stdout.trim() !== 'pressed'; i++) r = spawnSync('osascript', ['-e', `tell application "System Events" to tell process "llm-manager"
     repeat with e in (get entire contents of window 1)
       try
         if role of e is "AXButton" and ((name of e as text) is "${name}" or (description of e as text) is "${name}" or (title of e as text) is "${name}") then
@@ -191,6 +193,8 @@ try {
   if (questions.length !== 1) throw new Error('a question was sent during a game');
   game = false;
   await waitFor('a question from the time of a game is answered after it', () => questions[1] === 'second', 10);
+  spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
+  await waitFor('the main window is left', () => windows() === '1' && frame()[0] === x, 8);
   const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));
   if (jumps.length) throw new Error(`the window is seen in another place first: ${jumps.join('; ')}`);
   console.log('ok   the window appears in its place at once');
