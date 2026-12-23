@@ -193,6 +193,11 @@ try {
   if (questions.length !== 1) throw new Error('a question was sent during a game');
   game = false;
   await waitFor('a question from the time of a game is answered after it', () => questions[1] === 'second', 10);
+  const chats = path.join(home, 'chats');
+  await waitFor('the chat is saved in one file', () => {
+    const files = fs.readdirSync(chats).filter((f) => f.endsWith('.json'));
+    return files.length === 1 && JSON.parse(fs.readFileSync(path.join(chats, files[0]), 'utf8')).messages.map((m) => m.role).join(' ') === 'user assistant user assistant';
+  }, 5);
   spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
   await waitFor('the main window is left', () => windows() === '1' && frame()[0] === x, 8);
   const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));

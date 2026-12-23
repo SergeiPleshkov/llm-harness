@@ -1,17 +1,17 @@
-//! A conversation with the local model. It lives as long as the program: closing the window keeps it, nothing is written
-//! to the disk. While a game runs nothing is sent: the question waits and goes out by itself after the game.
+//! Conversations with the local model. Each one is a file in ~/.llm-harness/chats, written when a question is asked and when
+//! its answer ends. While a game runs nothing is sent: the question waits and goes out by itself after the game.
 
 use crate::core;
 use crate::watcher::State;
-use crate::{ChatRow, RowKind};
+use crate::{ChatRow, RowKind, SavedChat};
 use serde_json::{Value, json};
 use slint::{Model, StyledText, VecModel};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often a growing answer is shown.
 const FLUSH: Duration = Duration::from_millis(80);
@@ -94,6 +94,12 @@ struct Message {
     text: String,
 }
 
+impl Message {
+    fn json(&self) -> Value {
+        json!({ "role": if self.mine { "user" } else { "assistant" }, "content": self.text })
+    }
+}
+
 pub struct Chat {
     pub source: Option<Source>,
     messages: Vec<Message>,
@@ -102,11 +108,14 @@ pub struct Chat {
     /// Of the running request: events of an earlier one are ignored.
     id: u64,
     pub rows: Rc<VecModel<ChatRow>>,
+    folder: PathBuf,
+    /// Of this conversation, from its first question on.
+    file: Option<PathBuf>,
 }
 
 impl Chat {
     pub fn new() -> Self {
-        Self { source: None, messages: Vec::new(), phase: Phase::Idle, state: State::Free, id: 0, rows: Rc::default() }
+        Self { source: None, messages: Vec::new(), phase: Phase::Idle, state: State::Free, id: 0, rows: Rc::default(), folder: crate::client::home().join("chats"), file: None }
     }
 
     pub fn busy(&self) -> bool {
@@ -119,6 +128,7 @@ impl Chat {
             return;
         }
         self.messages.push(Message { mine: true, text: text.into() });
+        self.save();
         self.ask();
     }
 
@@ -133,14 +143,91 @@ impl Chat {
     pub fn stop(&mut self) -> Option<String> {
         self.cancel();
         let question = self.messages.pop_if(|m| m.mine).map(|m| m.text);
+        self.save();
         self.show();
         question
     }
 
+    /// A new conversation. The old one stays on the disk.
     pub fn clear(&mut self) {
-        self.cancel();
+        self.leave();
         self.messages.clear();
+        self.file = None;
         self.show();
+    }
+
+    /// Keeps what has been answered so far.
+    fn leave(&mut self) {
+        let running = matches!(self.phase, Phase::Running { .. });
+        self.cancel();
+        if running {
+            self.save();
+        }
+    }
+
+    /// Goes on with a saved conversation.
+    pub fn open(&mut self, id: &str) {
+        let file = self.folder.join(format!("{id}.json"));
+        if self.file.as_ref() == Some(&file) {
+            return;
+        }
+        let messages = match load(&file) {
+            Ok(messages) => messages,
+            Err(e) => return self.log(&format!("could not read {}: {e}", file.display())),
+        };
+        self.leave();
+        self.messages = messages;
+        self.file = Some(file);
+        if self.messages.last().is_some_and(|m| m.mine) {
+            self.phase = Phase::Failed { text: "Этот вопрос остался без ответа.".into(), broken: false, at: Instant::now() };
+        }
+        self.show();
+    }
+
+    /// The saved conversations, the latest first.
+    pub fn saved(&self) -> Vec<SavedChat> {
+        let files = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        let mut found: Vec<_> = files
+            .filter(|file| file.extension().is_some_and(|e| e == "json"))
+            .filter_map(|file| {
+                let changed = file.metadata().and_then(|m| m.modified()).ok()?;
+                let title = title(&load(&file).ok()?)?;
+                Some((changed, file.file_stem()?.to_str()?.to_owned(), title))
+            })
+            .collect();
+        found.sort_by(|a, b| b.cmp(a));
+        let row = |(changed, id, title): (SystemTime, String, String)| SavedChat {
+            id: id.into(),
+            title: title.into(),
+            age: age(changed.elapsed().unwrap_or_default()).into(),
+        };
+        found.into_iter().map(row).collect()
+    }
+
+    fn save(&mut self) {
+        if self.messages.is_empty() {
+            // Its only question was taken back.
+            if let Some(file) = self.file.take() {
+                let _ = std::fs::remove_file(file);
+            }
+            return;
+        }
+        let folder = &self.folder;
+        let file = self.file.get_or_insert_with(|| {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+            folder.join(format!("{now}.json"))
+        });
+        if let Err(e) = write(file, &self.messages) {
+            let text = format!("could not save the chat to {}: {e}", file.display());
+            self.log(&text);
+        }
+    }
+
+    fn log(&self, text: &str) {
+        match &self.source {
+            Some(Source::Server(root)) => crate::watcher::log_event(root, text),
+            _ => crate::client::log(text),
+        }
     }
 
     fn cancel(&mut self) {
@@ -181,7 +268,7 @@ impl Chat {
         self.show();
         let id = self.id;
         let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
-        messages.extend(self.messages.iter().map(|m| json!({ "role": if m.mine { "user" } else { "assistant" }, "content": m.text })));
+        messages.extend(self.messages.iter().map(Message::json));
         std::thread::spawn(move || {
             let send = |event| crate::with_ui(move |ui| ui.chat_event(id, event));
             let last = request(&source, messages, &stop, &send);
@@ -194,6 +281,7 @@ impl Chat {
         if id != self.id {
             return;
         }
+        let ended = !matches!(event, Event::Thinking | Event::Text(_));
         match event {
             Event::Thinking => *thinking = true,
             Event::Text(text) => match self.messages.last_mut().filter(|m| !m.mine) {
@@ -210,6 +298,9 @@ impl Chat {
             }
             Event::Broken(text) => self.phase = Phase::Failed { text, broken: true, at: Instant::now() },
             Event::Failed(text) => self.phase = Phase::Failed { text, broken: false, at: Instant::now() },
+        }
+        if ended {
+            self.save();
         }
         self.show();
     }
@@ -248,6 +339,39 @@ impl Chat {
                 None => self.rows.push(new),
             }
         }
+    }
+}
+
+// --- on the disk ----------------------------------------------------------------------------------------------------
+
+/// The file is replaced as a whole: a crash leaves the old one.
+fn write(file: &Path, messages: &[Message]) -> std::io::Result<()> {
+    let messages: Vec<_> = messages.iter().map(Message::json).collect();
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    let new = file.with_extension("new");
+    std::fs::write(&new, format!("{:#}\n", json!({ "messages": messages })))?;
+    std::fs::rename(new, file)
+}
+
+fn load(file: &Path) -> Result<Vec<Message>, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let chat: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let messages = chat["messages"].as_array().ok_or("no messages")?;
+    Ok(messages.iter().map(|m| Message { mine: m["role"] == "user", text: core::text(&m["content"]) }).collect())
+}
+
+/// The first line of the first question.
+fn title(messages: &[Message]) -> Option<String> {
+    let question = &messages.iter().find(|m| m.mine)?.text;
+    Some(question.lines().next()?.chars().take(120).collect())
+}
+
+fn age(age: Duration) -> String {
+    match age.as_secs() / 60 {
+        0 => "только что".into(),
+        m @ 1..60 => format!("{m} мин назад"),
+        m @ 60..1440 => format!("{} ч назад", m / 60),
+        m => format!("{} дн. назад", m / 1440),
     }
 }
 
@@ -484,9 +608,57 @@ mod tests {
         assert!(matches!(last, Event::Broken(_)));
     }
 
+    /// With a folder of its own that does not exist yet.
+    fn test_chat(name: &str) -> Chat {
+        let folder = std::env::temp_dir().join(format!("llm-chat-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        Chat { folder, ..Chat::new() }
+    }
+
+    #[test]
+    fn conversations_are_kept_on_the_disk() {
+        let mut chat = test_chat("kept");
+        assert!(chat.saved().is_empty());
+        chat.source = Some(Source::Server("/nowhere".into()));
+        chat.set_state(State::Game);
+        chat.send("Первый\nвопрос");
+        // As after a restart in the middle of a game.
+        let mut later = Chat { folder: chat.folder.clone(), ..Chat::new() };
+        let saved = later.saved();
+        assert_eq!((saved.len(), saved[0].title.as_str(), saved[0].age.as_str()), (1, "Первый", "только что"));
+        later.open(&saved[0].id);
+        assert!(matches!(later.phase, Phase::Failed { broken: false, .. }));
+        assert_eq!(later.messages[0].text, "Первый\nвопрос");
+
+        // An answer that is left in the middle keeps what is there.
+        chat.set_state(State::Free);
+        chat.event(chat.id, Event::Text("**ответ**".into()));
+        chat.clear();
+        assert!(chat.messages.is_empty() && chat.rows.row_count() == 0);
+        chat.open(&saved[0].id);
+        assert!(matches!(chat.phase, Phase::Idle));
+        assert_eq!(chat.messages[1].text, "**ответ**");
+
+        // It goes on in the same file; a new one gets its own, unless its question is taken back.
+        chat.set_state(State::Game);
+        chat.send("Ещё");
+        assert_eq!(chat.saved().len(), 1);
+        chat.clear();
+        chat.send("Другой");
+        assert_eq!(chat.saved().len(), 2);
+        chat.stop();
+        assert_eq!(chat.saved().len(), 1);
+        std::fs::remove_dir_all(&chat.folder).unwrap();
+    }
+
+    #[test]
+    fn tells_the_age() {
+        assert_eq!([59, 60, 7200, 200_000].map(|s| age(Duration::from_secs(s))), ["только что", "1 мин назад", "2 ч назад", "2 дн. назад"]);
+    }
+
     #[test]
     fn a_question_waits_for_the_end_of_a_game() {
-        let mut chat = Chat::new();
+        let mut chat = test_chat("waits");
         chat.source = Some(Source::Server("/nowhere".into()));
         chat.set_state(State::Game);
         chat.send(" Привет ");
@@ -509,6 +681,7 @@ mod tests {
         assert_eq!(chat.stop().as_deref(), Some("Привет"));
         chat.event(old, Event::Text("поздно".into()));
         assert!(chat.messages.is_empty() && !chat.busy() && chat.rows.row_count() == 0);
+        std::fs::remove_dir_all(&chat.folder).unwrap();
     }
 
     #[test]

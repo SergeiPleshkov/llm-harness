@@ -18,6 +18,7 @@ $model = Join-Path $root 'model.gguf'
    slots = 1; slotCtx = 1024; swapBin = (Join-Path $root 'stub.exe'); gameCooldownSeconds = 3 } | ConvertTo-Json | Set-Content (Join-Path $root 'server.json')
 
 $calls = Join-Path $root 'run\calls.log'
+$env:LLM_HARNESS_HOME = Join-Path $root 'home'   # the saved chats
 function Wait-For([string]$What, [scriptblock]$Test, [int]$Seconds = 20) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
@@ -173,6 +174,10 @@ try {
   if ((Get-Calls) -ne "$before pause") { throw 'the question was sent during a game' }
   Stop-Process -Id $player.Id -Force
   Wait-For 'it is answered after the game' { (Get-ChatText) -match 'second answer' } 15
+  Wait-For 'the chat is saved in one file' {
+    $f = @(Get-ChildItem (Join-Path $root 'home\chats') -Filter *.json)
+    $f.Count -eq 1 -and ((Get-Content $f[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json).messages.role -join ' ') -eq 'user assistant user assistant'
+  } 5
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5
@@ -186,6 +191,18 @@ try {
   Write-Host 'ok   nothing starts during a game'
   Stop-Process -Id $player.Id -Force
   Wait-For 'llama-swap starts after the game' { (Get-Calls) -eq 'start resume' }
+
+  # The program has been restarted: the chat is in the history.
+  function Push-ChatButton([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+  $second = Start-Manager ''
+  Wait-For 'the window opens after the restart' { $second.HasExited -and (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' } 10
+  Push-Button 'Чат'
+  Wait-For 'a new chat is empty' { (Get-ChatText) -match 'Спросите' } 5
+  Push-ChatButton 'История'
+  Wait-For 'the history lists the chat' { (Get-ChatText) -match 'первый вопрос' } 5
+  Save-Shot 'chat-history' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  Push-ChatButton 'первый вопрос'
+  Wait-For 'the saved chat opens' { $t = Get-ChatText; $t -match 'второй вопрос' -and $t -match 'second answer' } 5
   if (Select-String -Path (Join-Path $root 'logs\manager.log') -Pattern 'view:', 'panic', 'Сторож', 'could not' -Encoding UTF8 -Quiet) { throw 'the window reported errors' }
   $ok = $true
 } finally {

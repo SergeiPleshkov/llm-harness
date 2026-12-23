@@ -6,6 +6,11 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.4.0 - 2026-12-23
+
+- The chat keeps its conversations on the disk, in `~/.llm-harness/chats` on the computer where they were held. "История" in
+  the window lists them, and a conversation goes on where it stopped, also after a restart of the program.
+
 ## 1.3.0 - 2026-12-23
 
 - A chat with the local model in LLM Manager, on Windows and the Mac: the button "Чат" in the window, on Windows also in the

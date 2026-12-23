@@ -336,6 +336,18 @@ impl Ui {
                 ui.update_chat(true);
             })
         });
+        window.on_read_saved(|| {
+            with_ui(|ui| {
+                let saved = ui.chat.saved();
+                ui.chat_window.iter().for_each(|w| w.set_saved(ModelRc::new(VecModel::from(saved.clone()))));
+            })
+        });
+        window.on_open_saved(|id| {
+            with_ui(move |ui| {
+                ui.chat.open(&id);
+                ui.update_chat(true);
+            })
+        });
         window.on_open_link(|url| {
             if url.starts_with("https://") || url.starts_with("http://") {
                 laptop::open(&url);
