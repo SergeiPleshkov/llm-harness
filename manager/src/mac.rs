@@ -313,10 +313,13 @@ fn dress_as(view: isize, (r, g, b): (u8, u8, u8), name: &str) {
     window.setFrameAutosaveName(name);
 }
 
-/// Esc, Command-W and Command-M close the window. By the place of the key, so that they work with a Russian layout too.
-pub fn close_by_keys() {
+/// Esc, Command-W and Command-M close the window, Command-V pastes into the chat. By the place of the key, so that they work
+/// with a Russian layout too, and by the event itself: programs that keep a history of the clipboard send Command-V without
+/// pressing Command, and Slint types a "v" then.
+pub fn listen_to_keys() {
     const W: u16 = 13;
     const M: u16 = 46;
+    const V: u16 = 9;
     const ESC: u16 = 53;
     let handler = RcBlock::new(|event: NonNull<NSEvent>| {
         // SAFETY: AppKit gives a valid event for the time of the call.
@@ -324,13 +327,15 @@ pub fn close_by_keys() {
         let command = pressed.modifierFlags().contains(NSEventModifierFlags::Command);
         let closes = matches!((pressed.keyCode(), command), (W | M, true) | (ESC, false));
         let window = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).keyWindow());
-        match window.filter(|_| closes) {
-            Some(window) => {
-                window.performClose(None);
-                std::ptr::null_mut()
-            }
-            None => event.as_ptr(),
+        let Some(window) = window else { return event.as_ptr() };
+        if closes {
+            window.performClose(None);
+        } else if (pressed.keyCode(), command) == (V, true) && window.title().to_string() == "Чат" {
+            crate::with_ui(|ui| ui.chat_window.iter().for_each(|w| w.invoke_paste()));
+        } else {
+            return event.as_ptr();
         }
+        std::ptr::null_mut()
     });
     // SAFETY: the block returns the event it got, or null. AppKit keeps the monitor until the application ends.
     let _ = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) };

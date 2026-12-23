@@ -197,7 +197,7 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
     UI.set(Some(ui));
     laptop::allow_notifications();
     laptop::refresh_at_login();
-    laptop::close_by_keys();
+    laptop::listen_to_keys();
     let first = client::home().join("app.json");
     if !first.exists() {
         let _ = std::fs::create_dir_all(client::home()).and_then(|()| std::fs::write(first, "{}\n"));

@@ -163,7 +163,8 @@ export component ChatWindow inherits Window {
         input.focus();
     }
 
-    function paste() {
+    public function paste() {
+        input.focus();
         if (!root.paste-pictures()) { input.paste(); }
     }
 
