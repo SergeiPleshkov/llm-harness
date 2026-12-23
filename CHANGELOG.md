@@ -6,6 +6,11 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-23
+
+- A chat with the local model in LLM Manager, on Windows and the Mac: the button "Чат" in the window, on Windows also in the
+  tray menu. It shows formatted text, code and tables, and keeps the conversation until the program ends. A question asked
+  during a game waits and is answered after it.
 - This changelog. The notes of a release are taken from it, and the tests fail for a version that is not in it.
 - README: the client for Windows, where its key is, the place of the MTP file, who needs the firewall rule.
 - `gen video`: LTX-2.5 makes videos with sound, up to 10 seconds, about four times faster than Wan 2.2, which stays as `--model wan`.

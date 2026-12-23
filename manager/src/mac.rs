@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use slint::winit_030::winit::dpi::LogicalPosition;
 use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
 use slint::winit_030::winit::window::Theme;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Command;
 use std::ptr::NonNull;
@@ -217,24 +218,37 @@ fn window_of(view: isize) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
-/// The name under which AppKit keeps the place of the window.
-const PLACE: &str = "LLM Manager";
+/// The names under which AppKit keeps the places of the windows.
+pub const MAIN: &str = "LLM Manager";
+pub const CHAT: &str = "LLM Manager Chat";
+
+thread_local!(static NEXT: Cell<&'static str> = const { Cell::new(MAIN) });
+
+/// Which window is made next: `prepare_windows` cannot tell them apart.
+pub fn next_window(name: &'static str) {
+    NEXT.set(name);
+}
 
 /// `dress` reaches a window only after it has been shown, so what would be seen to change is set before.
 pub fn prepare_windows(selector: slint::BackendSelector) -> slint::BackendSelector {
     selector.with_winit_window_attributes_hook(|attributes| {
         let attributes = attributes.with_titlebar_transparent(true).with_theme(Some(Theme::Dark));
-        match last_place() {
-            Some((x, y)) => attributes.with_position(LogicalPosition::new(x, y)),
+        match last_place(NEXT.get()) {
+            Some((x, y, _)) => attributes.with_position(LogicalPosition::new(x, y)),
             None => attributes, // in the centre
         }
     })
 }
 
+/// The size of what the window contained when it was last open.
+pub fn last_size(name: &str) -> Option<slint::LogicalSize> {
+    last_place(name).map(|(_, _, size)| size)
+}
+
 /// The upper left corner of what the window contained when it was last open, from the upper left corner of the first
-/// screen. None if its screen is not connected.
-fn last_place() -> Option<(f64, f64)> {
-    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(&format!("NSWindow Frame {PLACE}")))?.to_string();
+/// screen, and its size. None if its screen is not connected.
+fn last_place(name: &str) -> Option<(f64, f64, slint::LogicalSize)> {
+    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(&format!("NSWindow Frame {name}")))?.to_string();
     // The frame of the window and that of its screen, from the lower left corner.
     let numbers: Vec<f64> = saved.split_whitespace().map_while(|n| n.parse().ok()).collect();
     let [x, y, width, height, ..] = numbers[..] else { return None };
@@ -247,11 +261,20 @@ fn last_place() -> Option<(f64, f64)> {
     screens.iter().find(|s| on(s))?;
     let content = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
     let title_bar = NSWindow::frameRectForContentRect_styleMask(content, NSWindowStyleMask::Titled, mtm).size.height - height;
-    Some((x, screens.firstObject()?.frame().size.height - (y + height) + title_bar))
+    let size = slint::LogicalSize::new(width as f32, (height - title_bar) as f32);
+    Some((x, screens.firstObject()?.frame().size.height - (y + height) + title_bar, size))
 }
 
 /// A dark title bar of the window's own colour. Both the red and the yellow button put the window away into the menu bar.
-pub fn dress(view: isize, (r, g, b): (u8, u8, u8), _text: (u8, u8, u8)) {
+pub fn dress(view: isize, background: (u8, u8, u8), _text: (u8, u8, u8)) {
+    dress_as(view, background, MAIN);
+}
+
+pub fn dress_chat(view: isize, background: (u8, u8, u8), _text: (u8, u8, u8)) {
+    dress_as(view, background, CHAT);
+}
+
+fn dress_as(view: isize, (r, g, b): (u8, u8, u8), name: &str) {
     let Some(window) = window_of(view) else { return };
     let part = |v: u8| v as f64 / 255.0;
     window.setTitlebarAppearsTransparent(true);
@@ -268,15 +291,18 @@ pub fn dress(view: isize, (r, g, b): (u8, u8, u8), _text: (u8, u8, u8)) {
         }
     }
     // The place where the user left it, on whatever screen.
-    let name = &NSString::from_str(PLACE);
+    let fixed_height = name == MAIN;
+    let name = &NSString::from_str(name);
     let shown = window.frame();
     let height = shown.size.height;
     if window.setFrameUsingName_force(name, true) {
-        // It was higher or lower then: only its upper edge stays.
         let mut frame = window.frame();
-        frame.origin.y += frame.size.height - height;
-        frame.size.height = height;
-        window.setFrame_display(frame, true);
+        // The main window was higher or lower then: only its upper edge stays.
+        if fixed_height {
+            frame.origin.y += frame.size.height - height;
+            frame.size.height = height;
+            window.setFrame_display(frame, true);
+        }
         let moved = (frame.origin.x - shown.origin.x, frame.origin.y - shown.origin.y);
         if moved.0.abs() > 1.0 || moved.1.abs() > 1.0 {
             crate::client::log(&format!("the window jumped by {moved:?}"));

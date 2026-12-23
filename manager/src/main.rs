@@ -6,6 +6,7 @@
 //! On macOS it is the laptop's side: the same window under an icon in the menu bar, with the state of the desktop.
 #![windows_subsystem = "windows"]
 
+mod chat;
 mod client;
 mod core;
 mod files;
@@ -28,6 +29,7 @@ use win as shell;
 
 use slint::{CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use slint::{Timer, TimerMode};
+use chat::{Chat, Source};
 use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
@@ -52,6 +54,10 @@ struct Ui {
     retry: Timer,
     /// Since when the question about a laptop is shown.
     asked: Option<Instant>,
+    chat: Chat,
+    chat_window: Option<ChatWindow>,
+    /// Where the chat was when it was closed.
+    chat_place: Option<(slint::PhysicalPosition, slint::PhysicalSize)>,
 }
 
 enum Icon {
@@ -125,6 +131,7 @@ fn run(role: Option<Role>, root: PathBuf, tray_only: bool) -> Result<(), Box<dyn
         move || drop(commands.send(command()))
     };
     tray.on_open(|| with_ui(Ui::open));
+    tray.on_chat(|| with_ui(Ui::open_chat));
     tray.on_mark_not_game(send(|| Command::MarkNotGame));
     tray.on_quit(send(|| Command::Quit));
     let marks = commands.clone();
@@ -132,17 +139,25 @@ fn run(role: Option<Role>, root: PathBuf, tray_only: bool) -> Result<(), Box<dyn
     let logs = root.join("logs");
     tray.on_open_logs(move || drop(std::process::Command::new("explorer").arg(&logs).spawn()));
     tray.show()?;
-    UI.set(Some(Ui::new(commands, Icon::Tray(tray))));
+    let mut ui = Ui::new(commands, Icon::Tray(tray));
+    ui.chat.source = match &role {
+        Some(Role::Server(root)) => Some(Source::Server(root.clone())),
+        Some(Role::Client) => Some(Source::Client),
+        _ => None,
+    };
+    UI.set(Some(ui));
 
     let watcher = std::thread::spawn(move || {
         let publish = |view| with_ui(|ui| ui.show_view(view));
         let asked = role.is_none();
         match role.unwrap_or_else(|| setup::choose(&root, &received, &publish)) {
             Role::Server(root) => {
-                with_ui(|ui| ui.set_server());
+                let own = root.clone();
+                with_ui(|ui| ui.set_server(own));
                 Watcher::new(root, asked).run(received, publish);
             }
             Role::Client => {
+                with_ui(|ui| ui.chat.source = Some(Source::Client));
                 let harness = laptop::harness();
                 let refreshed = files::refresh(&harness).and_then(|new| if new { win::install_client(harness.parent().unwrap()) } else { Ok(()) });
                 if let Err(e) = refreshed {
@@ -174,7 +189,9 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
     icon.set_hint("LLM Manager".into());
     icon.on_open(|| with_ui(Ui::toggle));
     icon.show()?;
-    UI.set(Some(Ui::new(commands, Icon::MenuBar(icon))));
+    let mut ui = Ui::new(commands, Icon::MenuBar(icon));
+    ui.chat.source = Some(Source::Client);
+    UI.set(Some(ui));
     laptop::allow_notifications();
     laptop::refresh_at_login();
     laptop::close_by_keys();
@@ -201,10 +218,22 @@ fn run_client(tray_only: bool) -> Result<(), Box<dyn Error>> {
 
 impl Ui {
     fn new(commands: Sender<Command>, tray: Icon) -> Self {
-        Self { commands, tray, window: None, view: None, tray_view: None, retry: Timer::default(), asked: None }
+        Self {
+            commands,
+            tray,
+            window: None,
+            view: None,
+            tray_view: None,
+            retry: Timer::default(),
+            asked: None,
+            chat: Chat::new(),
+            chat_window: None,
+            chat_place: None,
+        }
     }
 
-    fn set_server(&mut self) {
+    fn set_server(&mut self, root: PathBuf) {
+        self.chat.source = Some(Source::Server(root));
         if let Icon::Tray(tray) = &self.tray {
             tray.set_server(true);
         }
@@ -219,7 +248,7 @@ impl Ui {
     fn close(&mut self) {
         if let Some(window) = self.window.take() {
             let _ = window.hide(); // a shown window keeps itself alive
-            let _ = self.commands.send(Command::WindowOpen(false));
+            self.tell_open();
         }
     }
 
@@ -229,15 +258,146 @@ impl Ui {
                 Ok(window) => self.window = Some(window),
                 Err(e) => return win::show_error(&format!("Окно не открылось: {e}")),
             }
-            let _ = self.commands.send(Command::WindowOpen(true));
+            self.tell_open();
         }
         if let Some(handle) = self.window.as_ref().and_then(handle) {
             shell::bring_to_front(handle);
         }
     }
 
+    /// The state is read more often while somebody looks at it.
+    fn tell_open(&self) {
+        let _ = self.commands.send(Command::WindowOpen(self.window.is_some() || self.chat_window.is_some()));
+    }
+
+    /// Is there a model to talk to?
+    fn can_chat(&self) -> bool {
+        let installing = self.view.as_ref().is_none_or(|v| !v.choices.is_empty() || v.progress.is_some());
+        !installing && self.chat.source.as_ref().is_some_and(|s| s.model().is_some())
+    }
+
+    fn open_chat(&mut self) {
+        if self.chat_window.is_none() {
+            match self.create_chat() {
+                Ok(window) => self.chat_window = Some(window),
+                Err(e) => return win::show_error(&format!("Окно не открылось: {e}")),
+            }
+            self.tell_open();
+        }
+        if let Some(handle) = self.chat_window.as_ref().and_then(handle) {
+            shell::bring_to_front(handle);
+        }
+    }
+
+    fn create_chat(&self) -> Result<ChatWindow, slint::PlatformError> {
+        #[cfg(not(windows))]
+        laptop::next_window(laptop::CHAT);
+        let window = ChatWindow::new()?;
+        let model = self.chat.source.as_ref().and_then(Source::model).unwrap_or_default();
+        window.set_model(chat::short_name(&model).into());
+        window.set_rows(ModelRc::from(self.chat.rows.clone()));
+        window.set_busy(self.chat.busy());
+        if let Some(view) = &self.view {
+            fill_chat(&window, view);
+        }
+        #[cfg(not(windows))]
+        if matches!(self.tray, Icon::MenuBar(_)) {
+            window.set_font("".into());
+            window.set_code_font("Menlo".into());
+        }
+        window.on_send(|text| {
+            with_ui(move |ui| {
+                ui.chat.send(&text);
+                ui.update_chat(true);
+                ui.chat_window.iter().for_each(|w| w.set_draft("".into()));
+            })
+        });
+        window.on_stop(|| {
+            with_ui(|ui| {
+                let question = ui.chat.stop();
+                ui.update_chat(false);
+                // Not answered yet: it can be changed and sent again.
+                if let (Some(question), Some(window)) = (question, &ui.chat_window)
+                    && window.get_draft().is_empty()
+                {
+                    window.set_draft(question.into());
+                }
+            })
+        });
+        window.on_retry(|| {
+            with_ui(|ui| {
+                ui.chat.retry();
+                ui.update_chat(true);
+            })
+        });
+        window.on_clear(|| {
+            with_ui(|ui| {
+                ui.chat.clear();
+                ui.update_chat(true);
+            })
+        });
+        window.on_open_link(|url| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                laptop::open(&url);
+            }
+        });
+        window.window().on_close_requested(|| {
+            with_ui(Ui::close_chat);
+            CloseRequestResponse::HideWindow
+        });
+        if let Some((position, size)) = self.chat_place {
+            window.window().set_position(position);
+            window.window().set_size(size);
+        }
+        #[cfg(not(windows))]
+        if let Some(size) = laptop::last_size(laptop::CHAT) {
+            window.window().set_size(size);
+        }
+        window.show()?;
+        window.invoke_show_end();
+        Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.dress_chat(50)));
+        Ok(window)
+    }
+
+    fn close_chat(&mut self) {
+        if let Some(window) = self.chat_window.take() {
+            if cfg!(windows) && !window.window().is_maximized() && !window.window().is_minimized() {
+                self.chat_place = Some((window.window().position(), window.window().size()));
+            }
+            let _ = window.hide();
+            self.tell_open();
+        }
+    }
+
+    fn dress_chat(&mut self, attempts: u32) {
+        let Some(window) = &self.chat_window else { return };
+        if let Some(handle) = handle(window) {
+            shell::dress_chat(handle, BACKGROUND, TITLE);
+            shell::bring_to_front(handle);
+        } else if attempts > 0 {
+            Timer::single_shot(Duration::from_millis(20), move || with_ui(move |ui| ui.dress_chat(attempts - 1)));
+        }
+    }
+
+    fn chat_event(&mut self, id: u64, event: chat::Event) {
+        self.chat.event(id, event);
+        self.update_chat(false);
+    }
+
+    fn update_chat(&self, show_end: bool) {
+        let Some(window) = &self.chat_window else { return };
+        window.set_busy(self.chat.busy());
+        if show_end {
+            window.invoke_show_end();
+        }
+    }
+
     fn create_window(&self) -> Result<MainWindow, slint::PlatformError> {
+        #[cfg(not(windows))]
+        laptop::next_window(laptop::MAIN);
         let window = MainWindow::new()?;
+        window.on_chat(|| with_ui(Ui::open_chat));
+        window.set_can_chat(self.can_chat());
         if let Some(view) = &self.view {
             fill(&window, view);
         }
@@ -305,7 +465,22 @@ impl Ui {
         if let Some(window) = &self.window {
             fill(window, &view);
         }
+        if let Some(window) = &self.chat_window {
+            fill_chat(window, &view);
+        }
+        self.chat.set_state(view.state);
+        self.update_chat(false);
         self.view = Some(view);
+        let can_chat = self.can_chat();
+        if let Some(window) = &self.window {
+            window.set_can_chat(can_chat);
+        }
+        if let Icon::Tray(tray) = &self.tray
+            && tray.get_can_chat() != can_chat
+            && !win::menu_open()
+        {
+            tray.set_can_chat(can_chat);
+        }
         self.update_tray();
     }
 
@@ -340,6 +515,12 @@ impl Ui {
         }
         self.tray_view = self.view.clone();
     }
+}
+
+fn fill_chat(window: &ChatWindow, view: &View) {
+    let (r, g, b) = state_color(view.state);
+    window.set_state_color(Color::from_rgb_u8(r, g, b));
+    window.set_state_title(view.title.as_str().into());
 }
 
 fn fill(window: &MainWindow, view: &View) {
@@ -413,7 +594,7 @@ fn draw(pixel: impl Fn(f32, f32) -> ((u8, u8, u8), f32)) -> Image {
 }
 
 #[cfg(windows)]
-fn handle(window: &MainWindow) -> Option<isize> {
+fn handle(window: &impl ComponentHandle) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match window.window().window_handle().window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
@@ -422,7 +603,7 @@ fn handle(window: &MainWindow) -> Option<isize> {
 }
 
 #[cfg(target_os = "macos")]
-fn handle(window: &MainWindow) -> Option<isize> {
+fn handle(window: &impl ComponentHandle) -> Option<isize> {
     use slint::winit_030::{WinitWindowAccessor, winit::raw_window_handle::HasWindowHandle, winit::raw_window_handle::RawWindowHandle};
     window.window().with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
         RawWindowHandle::AppKit(handle) => Some(handle.ns_view.as_ptr() as isize),
@@ -431,6 +612,6 @@ fn handle(window: &MainWindow) -> Option<isize> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn handle(_window: &MainWindow) -> Option<isize> {
+fn handle(_window: &impl ComponentHandle) -> Option<isize> {
     None
 }

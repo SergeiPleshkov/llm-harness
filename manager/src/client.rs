@@ -260,7 +260,7 @@ impl Client {
 // --- the desktop ----------------------------------------------------------------------------------------------------
 
 /// The first endpoint of the harness; a laptop has one.
-fn endpoint() -> Option<Value> {
+pub fn endpoint() -> Option<Value> {
     let cfg = core::read_json(&home().join("config.json")).ok()?;
     cfg["endpoints"][0]["url"].is_string().then(|| cfg["endpoints"][0].clone())
 }
@@ -282,7 +282,7 @@ fn next_port(url: &str) -> String {
 }
 
 /// From the same places as `readKey` in harness/lib/backend.mjs.
-fn read_key(endpoint: &Value) -> Result<String, String> {
+pub fn read_key(endpoint: &Value) -> Result<String, String> {
     let text = if let Some(name) = endpoint["keyEnv"].as_str() {
         std::env::var(name).map_err(|e| e.to_string())?
     } else if let Some(command) = endpoint["keyCommand"].as_str() {

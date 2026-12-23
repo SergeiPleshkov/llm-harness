@@ -16,9 +16,10 @@ const status = { Peer: { a: { HostName: 'pc', OS: 'windows', Online: true, Tails
 execFileSync('sudo', ['sh', '-c', 'mkdir -p /usr/local/bin && cat > /usr/local/bin/tailscale && chmod 755 /usr/local/bin/tailscale'], { input: `#!/bin/sh\necho '${JSON.stringify(status)}'\n` });
 
 let rows = [['Правка парсера логов', 'идёт 3 мин'], ['Тесты для конфигурации', 'следующая']];
+let game = false;
 let accept = false, pairName = null, paused = false, opened = 0;
 const actions = [];
-const state = () => JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
+const state = () => game ? JSON.stringify({ state: 'game', title: 'Идёт игра', text: '', button: '', note: '', listTitle: '', rows: [] }) : JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
   button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows });
 const server = http.createServer(async (req, res) => {
   let body = '';
@@ -31,6 +32,15 @@ const server = http.createServer(async (req, res) => {
   if (req.url === '/action') { actions.push(body); paused = body === 'pause'; return answer(204); }
   answer(400);
 }).listen(8081, '127.0.0.1');
+const questions = [];
+http.createServer(async (req, res) => {
+  let body = '';
+  for await (const c of req) body += c;
+  if (req.url !== '/v1/chat/completions' || req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); return res.end(); }
+  questions.push(JSON.parse(body).messages.at(-1).content);
+  const text = 'Вот **пример**:\n\n```js\nconst a = 1;\n```\n\n| Имя | Число |\n|---|---|\n| раз | 1 |\n';
+  res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`);
+}).listen(8080, '127.0.0.1').unref();
 server.unref(); // the pictures in the log need time to leave after the last line
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -155,6 +165,32 @@ try {
   await waitFor('the low window opens', () => windows() === '1', 8);
   await sleep(1000);
   if (frame()[1] !== y) throw new Error(`the low window opened in another place: ${frame()}`);
+  press('Чат');
+  await waitFor('the chat opens', () => windows() === '2', 8);
+  await sleep(1000);
+  const type = (text) => { for (const key of [`keystroke "${text}"`, 'key code 36']) { spawnSync('osascript', ['-e', `tell application "System Events" to ${key}`], { timeout: 20000 }); spawnSync('sleep', ['0.5']); } };
+  type('first');
+  await waitFor('a question is sent with Enter', () => questions.length === 1 && questions[0] === 'first', 8);
+  await sleep(1500);
+  shot('9-chat');
+  system('set position of window "Чат" to {300, 90}');
+  system('set size of window "Чат" to {500, 520}');
+  await sleep(1000);
+  const placed = system('get {position, size} of window "Чат"');
+  spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
+  await waitFor('Command-W closes only the chat', () => windows() === '1', 8);
+  press('Чат');
+  await waitFor('the chat opens again', () => windows() === '2', 8);
+  await sleep(1000);
+  if (system('get {position, size} of window "Чат"') !== placed) throw new Error(`the chat forgot its place: ${placed}, now ${system('get {position, size} of window "Чат"')}`);
+  game = true;
+  await sleep(4000);
+  type('second');
+  await sleep(2000);
+  shot('10-chat-game');
+  if (questions.length !== 1) throw new Error('a question was sent during a game');
+  game = false;
+  await waitFor('a question from the time of a game is answered after it', () => questions[1] === 'second', 10);
   const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));
   if (jumps.length) throw new Error(`the window is seen in another place first: ${jumps.join('; ')}`);
   console.log('ok   the window appears in its place at once');

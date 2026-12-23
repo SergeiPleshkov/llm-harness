@@ -45,6 +45,17 @@ static class StubSwap
             Send("pauseChanged", "{\"paused\":" + (paused ? "true" : "false") + ",\"models\":{}}");
             return;
         }
+        if (path == "/v1/chat/completions")
+        {
+            string question = new StreamReader(c.Request.InputStream, Encoding.UTF8).ReadToEnd();
+            lock (gate) File.AppendAllText(log, "chat\n");
+            if (paused) { c.Response.StatusCode = 503; c.Response.Close(); return; }
+            string text = question.Contains("\u0432\u0442\u043e\u0440\u043e\u0439") ? "second answer" : "**first** answer\\n```\\nlet a = 1;\\n```";
+            byte[] answer = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"" + text + "\"}}]}\n\ndata: [DONE]\n\n");
+            c.Response.OutputStream.Write(answer, 0, answer.Length);
+            c.Response.Close();
+            return;
+        }
         if (path == "/api/models/pause" || path == "/api/models/resume")
         {
             paused = path.EndsWith("pause");

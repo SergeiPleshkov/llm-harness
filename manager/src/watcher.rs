@@ -714,7 +714,7 @@ impl Watcher {
     }
 }
 
-fn read_key(cfg: &Value) -> Result<String, String> {
+pub fn read_key(cfg: &Value) -> Result<String, String> {
     let key = std::fs::read_to_string(core::text(&cfg["apiKeyFile"])).map_err(|e| format!("Не читается ключ API: {e}"))?;
     let key = key.trim_start_matches('\u{feff}').lines().next().unwrap_or_default().trim();
     if key.is_empty() { Err("Файл с ключом API пуст.".into()) } else { Ok(key.into()) }

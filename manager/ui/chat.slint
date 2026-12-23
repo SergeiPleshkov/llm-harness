@@ -1,0 +1,243 @@
+import { ScrollView } from "std-widgets.slint";
+
+export enum RowKind { question, text, heading, code, wait, error, copy }
+export struct ChatRow {
+    kind: RowKind,
+    text: styled-text,
+    // Without markup: a question, code, or the whole answer for `copy`.
+    plain: string,
+}
+
+component Link inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width;
+    height: label.preferred-height;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    label := Text { text: root.text; color: touch.has-hover ? #B7D4F5 : #7FB3F0; font-size: 12px; accessible-role: none; }
+}
+
+component Item inherits VerticalLayout {
+    in property <ChatRow> item;
+    in property <string> code-font;
+    callback copy(string);
+    callback retry();
+    callback open-link(string);
+
+    if root.item.kind == RowKind.question: HorizontalLayout {
+        padding-top: 10px;
+        Rectangle { min-width: 60px; horizontal-stretch: 1; }
+        Rectangle {
+            background: #16325A;
+            border-radius: 10px;
+            horizontal-stretch: 0;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 14px;
+                padding-right: 14px;
+                question := Text { text: root.item.plain; color: #E5EAF2; wrap: word-wrap; }
+            }
+        }
+    }
+    if root.item.kind == RowKind.text: StyledText {
+        text: root.item.text;
+        default-color: #D5DDE8;
+        link-color: #7FB3F0;
+        accessible-role: text;
+        accessible-label: root.item.plain;
+        link-clicked(url) => { root.open-link(url); }
+    }
+    if root.item.kind == RowKind.heading: Text { text: root.item.plain; color: #E5EAF2; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+    if root.item.kind == RowKind.code: Rectangle {
+        background: #121C2D;
+        border-color: #26364D;
+        border-width: 1px;
+        border-radius: 8px;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            // Can be selected.
+            TextInput { text: root.item.plain; read-only: true; single-line: false; wrap: char-wrap; color: #D5DDE8; font-family: root.code-font; font-size: 13px; selection-background-color: #2563A8; }
+            HorizontalLayout { alignment: end; Link { text: "Копировать"; clicked => { root.copy(root.item.plain); } } }
+        }
+    }
+    if root.item.kind == RowKind.wait: Text { text: root.item.plain; color: #91A8C4; wrap: word-wrap; }
+    if root.item.kind == RowKind.error: VerticalLayout {
+        spacing: 6px;
+        Text { text: root.item.plain; color: #F29A9A; wrap: word-wrap; }
+        HorizontalLayout { alignment: start; Link { text: "Повторить"; clicked => { root.retry(); } } }
+    }
+    if root.item.kind == RowKind.copy: HorizontalLayout { alignment: start; Link { text: "Копировать ответ"; clicked => { root.copy(root.item.plain); } } }
+}
+
+export component ChatWindow inherits Window {
+    in property <string> model;             // "Qwen"
+    in property <color> state-color: #64748B;
+    in property <string> state-title;
+    in property <[ChatRow]> rows;
+    in property <bool> busy;                // the button stops the answer
+    in property <string> font: "Segoe UI";
+    in property <string> code-font: "Consolas";
+    in-out property <string> draft <=> input.text;
+    callback send(string);
+    callback stop();
+    callback clear();
+    callback retry();
+    callback open-link(string);
+
+    title: "Чат";
+    icon: @image-url("llm-manager.png");
+    background: #0B1220;
+    default-font-family: root.font;
+    default-font-size: 14px;
+    preferred-width: 560px;
+    preferred-height: 680px;
+    min-width: 360px;
+    min-height: 320px;
+    forward-focus: input;
+
+    public function show-end() {
+        scroll.follow = true;
+        scroll.content-y = scroll.end;
+    }
+    function press() {
+        if (root.busy) { root.stop(); } else if (input.text != "") { root.send(input.text); }
+        input.focus();
+    }
+
+    // Only a text field can reach the clipboard.
+    clipboard := TextInput { visible: false; width: 0px; height: 0px; read-only: true; single-line: false; accessible-role: none; }
+    function copy(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 8px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            height: 20px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.state-color; }
+            }
+            Text { text: root.state-title; color: #91A8C4; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            if root.rows.length > 0: VerticalLayout {
+                alignment: center;
+                Link { text: "Новый разговор"; clicked => { root.clear(); input.focus(); } }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if root.rows.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text { text: "Спросите " + root.model; color: #E5EAF2; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+                Text { text: "Разговор остаётся на ваших компьютерах."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
+            }
+            scroll := ScrollView {
+                in-out property <bool> follow: true;
+                out property <length> end: min(0px, self.visible-height - self.content-height);
+                content-width: self.visible-width;
+                changed end => { if (self.follow) { self.content-y = self.end; } }
+                scrolled => { self.follow = self.content-y <= self.end + 24px; }
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    padding-right: 12px;
+                    for row in root.rows: Item {
+                        item: row;
+                        code-font: root.code-font;
+                        copy(text) => { root.copy(text); }
+                        retry => { root.retry(); }
+                        open-link(url) => { root.open-link(url); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                height: min(input.preferred-height, 160px) + 24px;
+                background: #121C2D;
+                border-color: input.has-focus ? #4A90E2 : #26364D;
+                border-width: 1px;
+                border-radius: 8px;
+                ContextMenuArea {
+                    Menu {
+                        MenuItem { title: "Вырезать"; activated => { input.cut(); } }
+                        MenuItem { title: "Копировать"; activated => { input.copy(); } }
+                        MenuItem { title: "Вставить"; activated => { input.paste(); } }
+                    }
+                    field := ScrollView {
+                        x: 12px;
+                        y: 12px;
+                        width: parent.width - 18px;
+                        height: parent.height - 24px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, input.preferred-height);
+                        input := TextInput {
+                            width: field.content-width - 10px;
+                            height: field.content-height;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: #E5EAF2;
+                            selection-background-color: #2563A8;
+                            accessible-role: text-input;
+                            accessible-label: "Сообщение";
+                            accessible-value: self.text;
+                            accessible-action-set-value(text) => { self.text = text; }
+                            cursor-position-changed(at) => {
+                                if (at.y + field.content-y < 0) { field.content-y = -at.y; }
+                                if (at.y + 20px + field.content-y > field.visible-height) { field.content-y = min(0px, field.visible-height - at.y - 20px); }
+                            }
+                            key-pressed(event) => {
+                                // Enter sends, Shift+Enter makes a new line.
+                                if ((event.text == Key.Return || event.text == "\n") && !event.modifiers.shift) {
+                                    if (!root.busy) { root.press(); }
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                }
+                if input.text == "": Text { x: 12px; y: 12px; text: "Сообщение"; color: #64748B; accessible-role: none; }
+            }
+            VerticalLayout {
+                alignment: end;
+                Rectangle {
+                    property <bool> ready: root.busy || input.text != "";
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 8px;
+                    background: !self.ready ? #1D2A40 : press-area.has-hover ? #2F74C0 : #2563A8;
+                    accessible-role: button;
+                    accessible-label: root.busy ? "Остановить" : "Отправить";
+                    accessible-enabled: self.ready;
+                    accessible-action-default => { root.press(); }
+                    press-area := TouchArea { mouse-cursor: parent.ready ? pointer : default; clicked => { root.press(); } }
+                    if root.busy: Rectangle { width: 14px; height: 14px; border-radius: 2px; background: white; }
+                    if !root.busy: Path {
+                        width: 16px;
+                        height: 16px;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        stroke: parent.ready ? white : #64748B;
+                        stroke-width: 2px;
+                        commands: "M 8 15 L 8 1 M 2 7 L 8 1 L 14 7";
+                    }
+                }
+            }
+        }
+    }
+}

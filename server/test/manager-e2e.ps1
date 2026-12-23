@@ -55,10 +55,10 @@ function Get-Height {
   [void][E2e.Win]::GetWindowRect((Get-Process -Id $manager.Id).MainWindowHandle, [ref]$r)
   $r.Height - $r.Y
 }
-function Save-Shot([string]$Name) {
+function Save-Shot([string]$Name, [IntPtr]$Window) {
   if (-not $Shots) { return }
   Start-Sleep -Milliseconds 1200
-  $w = (Get-Process -Id $manager.Id).MainWindowHandle
+  $w = if ($Window) { $Window } else { (Get-Process -Id $manager.Id).MainWindowHandle }
   $r = New-Object System.Drawing.Rectangle
   [void][E2e.Win]::GetWindowRect($w, [ref]$r)   # right and bottom arrive in Width and Height
   $bmp = New-Object System.Drawing.Bitmap ($r.Width - $r.X), ($r.Height - $r.Y)
@@ -148,6 +148,31 @@ try {
   Write-Host ('     in the tray: {0:N1} MB private, {1:N1} MB working set, {2:N0} ms of CPU in 10 s' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), (($p.CPU - $cpu) * 1000))
   $second = Start-Manager ''
   Wait-For 'a second start opens the window of the first' { $second.HasExited -and (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' } 10
+
+  # The chat.
+  Push-Button 'Чат'
+  $a = [Windows.Automation.AutomationElement]
+  $names = { param($Name) New-Object Windows.Automation.PropertyCondition ($a::NameProperty), $Name }
+  function Get-Chat { $a::RootElement.FindFirst('Children', (New-Object Windows.Automation.AndCondition (& $names 'Чат'), (New-Object Windows.Automation.PropertyCondition ($a::ProcessIdProperty), $manager.Id))) }
+  function Get-ChatText { ((Get-Chat).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '|' }
+  function Send-Question([string]$Text) {
+    (Get-Chat).FindFirst('Descendants', (& $names 'Сообщение')).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    Start-Sleep -Milliseconds 300
+    (Get-Chat).FindFirst('Descendants', (& $names 'Отправить')).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  }
+  Wait-For 'the chat opens' { Get-Chat } 5
+  Send-Question 'первый вопрос'
+  Wait-For 'the model answers' { $t = Get-ChatText; $t -match 'answer' -and $t -match 'Копировать ответ' } 10
+  Save-Shot 'chat' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  $before = Get-Calls
+  $player = Start-Process $game '-n 600 127.0.0.1' -PassThru -WindowStyle Hidden
+  Wait-For 'a game pauses the models again' { (Get-Calls) -eq "$before pause" } 5
+  Send-Question 'второй вопрос'
+  Wait-For 'a question waits during a game' { (Get-ChatText) -match 'Идёт игра. Отвечу' } 5
+  Save-Shot 'chat-game' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  if ((Get-Calls) -ne "$before pause") { throw 'the question was sent during a game' }
+  Stop-Process -Id $player.Id -Force
+  Wait-For 'it is answered after the game' { (Get-ChatText) -match 'second answer' } 15
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5

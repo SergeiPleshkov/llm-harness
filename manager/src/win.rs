@@ -448,8 +448,8 @@ unsafe extern "system" fn keep_lower_edge(window: HWND, message: u32, w: WPARAM,
     }
 }
 
-/// The title bar takes the colour of the window, the window goes next to the tray and gets no maximize button.
-pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
+/// The title bar takes the colour of the window.
+pub fn dress_chat(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
     let window = HWND(window as *mut c_void);
     let rgb = |(r, g, b): (u8, u8, u8)| u32::from_le_bytes([r, g, b, 0]);
     unsafe {
@@ -457,6 +457,14 @@ pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
         for (attribute, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, 1), (DWMWA_CAPTION_COLOR, rgb(background)), (DWMWA_TEXT_COLOR, rgb(text))] {
             let _ = DwmSetWindowAttribute(window, attribute, (&raw const value).cast(), 4);
         }
+    }
+}
+
+/// The title bar as above, the window goes next to the tray and gets no maximize button.
+pub fn dress(window: isize, background: (u8, u8, u8), text: (u8, u8, u8)) {
+    dress_chat(window, background, text);
+    let window = HWND(window as *mut c_void);
+    unsafe {
         SetWindowLongW(window, GWL_STYLE, GetWindowLongW(window, GWL_STYLE) & !(WS_MAXIMIZEBOX.0 as i32));
         let _ = SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOMOVE);
         let winit = SetWindowLongPtrW(window, GWLP_WNDPROC, keep_lower_edge as *const () as isize);

@@ -31,6 +31,12 @@ pub fn at_login() -> bool {
 }
 pub fn set_at_login(_on: bool) {}
 pub fn refresh_at_login() {}
+pub const MAIN: &str = "";
+pub const CHAT: &str = "";
+pub fn next_window(_name: &'static str) {}
+pub fn last_size(_name: &str) -> Option<slint::LogicalSize> {
+    None
+}
 pub fn place_icon() {}
 pub fn prepare_windows(selector: slint::BackendSelector) -> slint::BackendSelector {
     selector

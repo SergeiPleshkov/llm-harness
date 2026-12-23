@@ -1,4 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
+export { ChatWindow, ChatRow, RowKind } from "chat.slint";
 
 export struct TaskRow { name: string, status: string }
 export struct Choice { title: string, text: string, hint: string }
@@ -88,6 +89,8 @@ export component MainWindow inherits Window {
     in property <bool> at-login;
     callback toggle-at-login();
     callback quit();
+    in property <bool> can-chat;
+    callback chat();
 
     title: "LLM Manager";
     icon: @image-url("llm-manager.png");
@@ -113,6 +116,20 @@ export component MainWindow inherits Window {
                 Rectangle { width: 12px; height: 12px; border-radius: 6px; background: root.state-color; animate background { duration: 200ms; } }
             }
             Text { text: root.status-title; color: #E5EAF2; font-size: 24px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+            if root.can-chat: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: chat-text.preferred-width + 24px;
+                    height: 30px;
+                    border-radius: 6px;
+                    background: chat-touch.has-hover ? #26364D : #1D2A40;
+                    accessible-role: button;
+                    accessible-label: "Чат";
+                    accessible-action-default => { root.chat(); }
+                    chat-text := Text { text: "Чат"; color: #D5DDE8; accessible-role: none; }
+                    chat-touch := TouchArea { mouse-cursor: pointer; clicked => { root.chat(); } }
+                }
+            }
             if root.laptop: Rectangle {
                 width: 32px;
                 border-radius: 6px;
@@ -213,7 +230,9 @@ export component Tray inherits SystemTrayIcon {
     in property <bool> server: true;  // has games to mark and models to stop
     in property <bool> in-game;
     in property <[Program]> programs;
+    in property <bool> can-chat;
     callback open();
+    callback chat();
     callback mark-game(string);
     callback mark-not-game();
     callback open-logs();
@@ -224,6 +243,7 @@ export component Tray inherits SystemTrayIcon {
     clicked => { root.open(); }
     Menu {
         MenuItem { title: "Открыть"; activated => { root.open(); } }
+        if root.can-chat: MenuItem { title: "Чат"; activated => { root.chat(); } }
         MenuSeparator { }
         if root.server && !root.in-game: Menu {
             title: "Это игра";
