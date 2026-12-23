@@ -196,7 +196,8 @@ try {
   const saved = () => fs.readdirSync(path.join(home, 'chats')).map((f) => JSON.parse(fs.readFileSync(path.join(home, 'chats', f), 'utf8')));
   await waitFor('the conversation is on the disk', () => { const [chat] = saved(); return chat.title === 'first' && chat.messages.length === 4; }, 10);
   spawnSync('osascript', ['-e', `set the clipboard to (read (POSIX file "${path.join(shots, '9-chat.png')}") as «class PNGf»)`], { timeout: 20000 });
-  spawnSync('osascript', ['-e', 'tell application "System Events" to keystroke "v" using command down'], { timeout: 20000 });
+  // As on a keyboard: Slint must see the key Command itself.
+  spawnSync('osascript', ['-e', 'tell application "System Events"\nkey down command\ndelay 0.3\nkey code 9\ndelay 0.3\nkey up command\nend tell'], { timeout: 20000 });
   await sleep(2000);
   shot('11-chat-picture');
   type('third');
