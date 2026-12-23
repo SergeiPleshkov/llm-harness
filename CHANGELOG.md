@@ -6,6 +6,12 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.5.0 - 2026-12-23
+
+- Pictures in the chat: from the clipboard, as a copied file or dropped into the window, up to five in a question. They are
+  saved with the conversation. Big ones are made smaller before they are sent.
+- Copy, cut, paste and select all work in the chat with the Russian keyboard layout too.
+
 ## 1.4.0 - 2026-12-23
 
 - The chat keeps its conversations on the disk, in `~/.llm-harness/chats` of the computer where they were held. "История" in

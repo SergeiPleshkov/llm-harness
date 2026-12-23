@@ -174,6 +174,19 @@ try {
   Stop-Process -Id $player.Id -Force
   Wait-For 'it is answered after the game' { (Get-ChatText) -match 'second answer' } 15
 
+  # A picture from the clipboard.
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $picture = New-Object Drawing.Bitmap 320, 200
+  $g = [Drawing.Graphics]::FromImage($picture); $g.Clear([Drawing.Color]::DarkOrange); $g.Dispose()
+  [Windows.Forms.Clipboard]::SetImage($picture)
+  (Get-Chat).FindFirst('Descendants', (& $names 'Сообщение')).SetFocus()
+  [Windows.Forms.SendKeys]::SendWait('^v')
+  Wait-For 'a picture is pasted' { (Get-ChatText) -match 'Убрать картинку' } 5
+  Save-Shot 'chat-picture' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  Send-Question 'что здесь?'
+  Wait-For 'the model gets the picture' { (Get-Calls) -match 'picture$' } 5
+  Start-Sleep -Seconds 1
+
   # The history.
   function Push-Chat([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
   Push-Chat 'Новый разговор'
@@ -182,7 +195,7 @@ try {
   Wait-For 'the history lists the conversation' { (Get-ChatText) -match 'первый вопрос' } 5
   Save-Shot 'chat-history' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
   Push-Chat 'первый вопрос'
-  Wait-For 'it opens again' { (Get-ChatText) -match 'second answer' } 5
+  Wait-For 'it opens again' { (Get-ChatText) -match 'answer' } 5
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5

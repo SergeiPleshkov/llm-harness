@@ -16,6 +16,7 @@ mod inbox;
 #[cfg_attr(windows, path = "win_laptop.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "other_laptop.rs")]
 mod laptop;
+mod picture;
 mod setup;
 mod swap;
 mod watcher;
@@ -29,6 +30,7 @@ use laptop as shell;
 use win as shell;
 
 use slint::{CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{Timer, TimerMode};
 use chat::{Chat, Source};
 use std::cell::RefCell;
@@ -294,10 +296,11 @@ impl Ui {
         #[cfg(not(windows))]
         laptop::next_window(laptop::CHAT);
         let window = ChatWindow::new()?;
-        let model = self.chat.source.as_ref().and_then(Source::model).unwrap_or_default();
-        window.set_model(chat::short_name(&model).into());
+        let name = self.chat.source.as_ref().and_then(Source::model).unwrap_or_default();
+        window.set_model(chat::short_name(&name).into());
         window.set_rows(ModelRc::from(self.chat.rows.clone()));
         window.set_busy(self.chat.busy());
+        window.set_pictures(model(self.chat.draft()));
         if let Some(view) = &self.view {
             fill_chat(&window, view);
         }
@@ -311,6 +314,24 @@ impl Ui {
                 ui.chat.send(&text);
                 ui.update_chat(true);
                 ui.chat_window.iter().for_each(|w| w.set_draft("".into()));
+            })
+        });
+        window.on_paste_pictures(|| {
+            let Some(pictures) = picture::clipboard() else { return false };
+            with_ui(move |ui| ui.attach(pictures));
+            true
+        });
+        window.window().on_winit_window_event(|_, event| {
+            if let WindowEvent::DroppedFile(path) = event {
+                let picture = picture::Picture::file(path);
+                with_ui(move |ui| ui.attach(vec![picture]));
+            }
+            EventResult::Propagate
+        });
+        window.on_remove_picture(|index| {
+            with_ui(move |ui| {
+                ui.chat.detach(index as usize);
+                ui.update_chat(false);
             })
         });
         window.on_stop(|| {
@@ -400,6 +421,11 @@ impl Ui {
         }
     }
 
+    fn attach(&mut self, pictures: Vec<Result<picture::Picture, String>>) {
+        self.chat.attach(pictures);
+        self.update_chat(true);
+    }
+
     fn chat_event(&mut self, id: u64, event: chat::Event) {
         self.chat.event(id, event);
         self.update_chat(false);
@@ -414,6 +440,7 @@ impl Ui {
     fn update_chat(&self, show_end: bool) {
         let Some(window) = &self.chat_window else { return };
         window.set_busy(self.chat.busy());
+        window.set_pictures(model(self.chat.draft()));
         if show_end {
             window.invoke_show_end();
         }

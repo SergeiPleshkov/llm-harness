@@ -25,8 +25,9 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Status line**: `[Opus …] · repo · ctx 12% · ● Qwen` shows whether the local model is available.
 - **`ask`**: one-shot questions to the local model from any terminal, falls back to Claude Haiku.
 - **Chat in LLM Manager**: the button "Чат" opens a window to talk to the local model, on the desktop and on clients. Enter
-  sends, Shift+Enter makes a new line. During a game a question waits for its end. Conversations are
-  saved in `~/.llm-harness/chats` on the computer where they were held; "История" opens and deletes them.
+  sends, Shift+Enter makes a new line. During a game a question waits for its end. Pictures can
+  be pasted or dropped into the window. Conversations are saved in `~/.llm-harness/chats` on the computer where they were
+  held; "История" opens and deletes them.
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
   no key) and `web_fetch` (refuses local and private addresses).
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line

@@ -1,8 +1,11 @@
-//! Conversations on the disk: one file for each in ~/.llm-harness/chats, on the computer where the chat window was.
+//! Conversations on the disk: one file for each in ~/.llm-harness/chats, on the computer where the chat window was. The
+//! pictures of conversation 5 lie beside 5.json as 5-<name>.
 
 use crate::chat::Message;
 use crate::core;
-use serde_json::json;
+use crate::picture::Picture;
+use serde_json::{Value, json};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -56,24 +59,74 @@ impl History {
     pub fn load(&self, id: u64) -> Result<Vec<Message>, String> {
         let chat = core::read_json(&self.file(id))?;
         let messages = chat["messages"].as_array().into_iter().flatten();
-        Ok(messages.map(|m| Message { mine: m["role"] == "user", text: core::text(&m["content"]) }).collect())
+        let picture = |name: &Value| {
+            let name = name.as_str()?;
+            match std::fs::read(self.picture(id, name)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => Some(Err(format!("{name}: {e}"))),
+                Ok(data) => Some(Picture::saved(name, data)),
+            }
+        };
+        let message = |m: &Value| {
+            let pictures = m["pictures"].as_array().into_iter().flatten().filter_map(picture).collect::<Result<_, _>>()?;
+            Ok(Message { mine: m["role"] == "user", text: core::text(&m["content"]), pictures })
+        };
+        messages.map(message).collect()
+    }
+
+    fn picture(&self, id: u64, name: &str) -> PathBuf {
+        self.folder.join(format!("{id}-{name}"))
+    }
+
+    /// Deletes the pictures of a conversation, but not those with these names.
+    fn delete_pictures(&self, id: u64, keep: &[&str]) {
+        for file in std::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            if name.to_str().and_then(|n| n.strip_prefix(&format!("{id}-"))).is_some_and(|n| !keep.contains(&n)) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 
     /// The old file stays whole until the new one is written.
     pub fn save(&self, id: u64, messages: &[Message]) -> Result<(), String> {
-        let title: String = messages.first().and_then(|m| m.text.lines().next()).unwrap_or_default().chars().take(TITLE).collect();
+        let title = messages.first().and_then(|m| m.text.lines().next()).unwrap_or("Картинка");
+        let title: String = title.chars().take(TITLE).collect();
+        let pictures: Vec<_> = messages.iter().flat_map(|m| &m.pictures).collect();
         let role = |m: &Message| if m.mine { "user" } else { "assistant" };
-        let messages: Vec<_> = messages.iter().map(|m| json!({ "role": role(m), "content": m.text })).collect();
+        let message = |m: &Message| {
+            let mut message = json!({ "role": role(m), "content": m.text });
+            if !m.pictures.is_empty() {
+                message["pictures"] = m.pictures.iter().map(|p| p.name.as_str()).collect();
+            }
+            message
+        };
+        let messages: Vec<_> = messages.iter().map(message).collect();
         let chat = json!({ "title": title, "updated": now(), "messages": messages });
         let (file, new) = (self.file(id), self.folder.join(format!("{id}.new")));
-        let written = std::fs::create_dir_all(&self.folder).and_then(|()| std::fs::write(&new, format!("{chat:#}\n"))).and_then(|()| std::fs::rename(&new, &file));
-        written.map_err(|e| format!("{}: {e}", file.display()))
+        let write = || {
+            std::fs::create_dir_all(&self.folder)?;
+            for picture in &pictures {
+                let file = self.picture(id, &picture.name);
+                if !file.exists() {
+                    std::fs::write(file, &*picture.data)?;
+                }
+            }
+            std::fs::write(&new, format!("{chat:#}\n"))?;
+            std::fs::rename(&new, &file)
+        };
+        write().map_err(|e: std::io::Error| format!("{}: {e}", file.display()))?;
+        self.delete_pictures(id, &pictures.iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
+        Ok(())
     }
 
     pub fn delete(&self, id: u64) -> Result<(), String> {
         match std::fs::remove_file(self.file(id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.to_string()),
+            _ => {
+                self.delete_pictures(id, &[]);
+                Ok(())
+            }
         }
     }
 }
@@ -91,6 +144,7 @@ pub fn ago(updated: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::tests::sample;
 
     #[test]
     fn keeps_conversations() {
@@ -98,7 +152,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let history = History::new(folder.clone());
         assert!(history.list().is_empty());
-        let message = |mine, text: &str| Message { mine, text: text.into() };
+        let message = |mine, text: &str| Message { mine, text: text.into(), pictures: Vec::new() };
         history.save(5, &[message(true, "Первый вопрос\nещё строка"), message(false, "Ответ «да»")]).unwrap();
         history.save(7, &[message(true, "Второй")]).unwrap();
         std::fs::write(folder.join("8.json"), "{ broken").unwrap();
@@ -110,6 +164,19 @@ mod tests {
         history.delete(5).unwrap();
         history.delete(5).unwrap();
         assert!(history.load(5).is_err() && history.load(8).is_err());
+        // Pictures come and go with their messages.
+        let mut question = message(true, "");
+        question.pictures = vec![sample(9, 9), sample(8, 8)];
+        history.save(7, std::slice::from_ref(&question)).unwrap();
+        question.pictures.pop();
+        history.save(7, std::slice::from_ref(&question)).unwrap();
+        let loaded = history.load(7).unwrap();
+        assert!(loaded[0].pictures.len() == 1 && loaded[0].pictures[0].data == question.pictures[0].data);
+        assert_eq!(history.list()[0].title, "Картинка");
+        let files = || std::fs::read_dir(&folder).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_str().unwrap().starts_with("7")).count();
+        assert_eq!(files(), 2);
+        history.delete(7).unwrap();
+        assert_eq!(files(), 0);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

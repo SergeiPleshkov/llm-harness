@@ -1,11 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 
-export enum RowKind { question, text, heading, code, wait, error, copy }
+export enum RowKind { question, text, heading, code, wait, error, copy, picture }
 export struct ChatRow {
     kind: RowKind,
     text: styled-text,
     // Without markup: a question, code, or the whole answer for `copy`.
     plain: string,
+    picture: image,
 }
 
 export struct HistoryRow { id: string, title: string, when: string }
@@ -44,6 +45,17 @@ component Item inherits VerticalLayout {
             }
         }
     }
+    if root.item.kind == RowKind.picture: HorizontalLayout {
+        alignment: end;
+        Image {
+            property <float> scale: min(1, 240 / max(1, max(self.source.width, self.source.height)));
+            source: root.item.picture;
+            width: self.source.width * self.scale * 1px;
+            height: self.source.height * self.scale * 1px;
+            accessible-role: image;
+            accessible-label: "Картинка";
+        }
+    }
     if root.item.kind == RowKind.text: StyledText {
         text: root.item.text;
         default-color: #D5DDE8;
@@ -62,7 +74,12 @@ component Item inherits VerticalLayout {
             padding: 12px;
             spacing: 8px;
             // Can be selected.
-            TextInput { text: root.item.plain; read-only: true; single-line: false; wrap: char-wrap; color: #D5DDE8; font-family: root.code-font; font-size: 13px; selection-background-color: #2563A8; }
+            TextInput { text: root.item.plain; read-only: true; single-line: false; wrap: char-wrap; color: #D5DDE8; font-family: root.code-font; font-size: 13px; selection-background-color: #2563A8;
+                key-pressed(event) => {
+                    if (event.modifiers.control && event.text == "с") { self.copy(); return accept; }   // the Russian layout
+                    reject
+                }
+            }
             HorizontalLayout { alignment: end; Link { text: "Копировать"; clicked => { root.copy(root.item.plain); } } }
         }
     }
@@ -112,6 +129,9 @@ export component ChatWindow inherits Window {
     in property <string> font: "Segoe UI";
     in property <string> code-font: "Consolas";
     in-out property <string> draft <=> input.text;
+    in property <[image]> pictures;         // of the question that is being written
+    callback paste-pictures() -> bool;      // false: there is text to paste
+    callback remove-picture(int);
     callback send(string);
     callback stop();
     callback clear();
@@ -139,8 +159,12 @@ export component ChatWindow inherits Window {
         scroll.content-y = scroll.end;
     }
     function press() {
-        if (root.busy) { root.stop(); } else if (input.text != "") { root.show-history = false; root.send(input.text); }
+        if (root.busy) { root.stop(); } else if (input.text != "" || root.pictures.length > 0) { root.show-history = false; root.send(input.text); }
         input.focus();
+    }
+
+    function paste() {
+        if (!root.paste-pictures()) { input.paste(); }
     }
 
     // Only a text field can reach the clipboard.
@@ -201,6 +225,7 @@ export component ChatWindow inherits Window {
                 alignment: center;
                 spacing: 6px;
                 Text { text: "Спросите " + root.model; color: #E5EAF2; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+                Text { text: "Картинку можно вставить или перетащить сюда."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
                 Text { text: "История разговоров хранится только на этом компьютере."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
             }
             scroll := ScrollView {
@@ -225,6 +250,40 @@ export component ChatWindow inherits Window {
             }
         }
 
+        if root.pictures.length > 0: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            for picture[i] in root.pictures: Rectangle {
+                width: 56px;
+                height: 56px;
+                border-radius: 8px;
+                clip: true;
+                background: #121C2D;
+                accessible-role: button;
+                accessible-label: "Убрать картинку";
+                accessible-action-default => { root.remove-picture(i); }
+                remove := TouchArea { mouse-cursor: pointer; clicked => { root.remove-picture(i); input.focus(); } }
+                Image { width: 100%; height: 100%; source: picture; image-fit: cover; accessible-role: none; }
+                Rectangle {
+                    x: parent.width - 20px;
+                    y: 2px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: remove.has-hover ? #2563A8 : #0B1220;
+                    Path {
+                        width: 8px;
+                        height: 8px;
+                        viewbox-width: 8;
+                        viewbox-height: 8;
+                        stroke: white;
+                        stroke-width: 1.5px;
+                        commands: "M 0 0 L 8 8 M 8 0 L 0 8";
+                    }
+                }
+            }
+        }
+
         HorizontalLayout {
             spacing: 8px;
             Rectangle {
@@ -237,7 +296,7 @@ export component ChatWindow inherits Window {
                     Menu {
                         MenuItem { title: "Вырезать"; activated => { input.cut(); } }
                         MenuItem { title: "Копировать"; activated => { input.copy(); } }
-                        MenuItem { title: "Вставить"; activated => { input.paste(); } }
+                        MenuItem { title: "Вставить"; activated => { root.paste(); } }
                     }
                     field := ScrollView {
                         x: 12px;
@@ -267,6 +326,13 @@ export component ChatWindow inherits Window {
                                     if (!root.busy) { root.press(); }
                                     return accept;
                                 }
+                                // The same keys in the Russian layout, which Slint does not know.
+                                if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                                    if (event.text == "v" || event.text == "м") { root.paste(); return accept; }
+                                    if (event.text == "с") { self.copy(); return accept; }
+                                    if (event.text == "ч") { self.cut(); return accept; }
+                                    if (event.text == "ф") { self.select-all(); return accept; }
+                                }
                                 reject
                             }
                         }
@@ -277,7 +343,7 @@ export component ChatWindow inherits Window {
             VerticalLayout {
                 alignment: end;
                 Rectangle {
-                    property <bool> ready: root.busy || input.text != "";
+                    property <bool> ready: root.busy || input.text != "" || root.pictures.length > 0;
                     width: 44px;
                     height: 44px;
                     border-radius: 8px;

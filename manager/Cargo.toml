@@ -1,6 +1,6 @@
 [package]
 name = "llm-manager"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -8,7 +8,11 @@ publish = false
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 # No GPU renderer on purpose: the window must cost a running game nothing.
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "system-tray", "accessibility", "raw-window-handle-06"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "system-tray", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
+# Pictures in the chat; Slint uses the same crate for text in the clipboard.
+arboard = "3.7"
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 ureq = { version = "3", default-features = false }
 sha2 = "0.10"
 
@@ -27,7 +31,6 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAppearance", "NSApplication", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSEvent", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSError", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
 objc2-user-notifications = "0.3"
-slint = { version = "1.19.1", default-features = false, features = ["unstable-winit-030"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

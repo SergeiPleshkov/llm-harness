@@ -1,7 +1,9 @@
-//! A conversation with the local model, saved with every question and answer (history.rs). While a game runs nothing is sent: the question waits and goes out by itself after the game.
+//! A conversation with the local model, saved with every question and answer (history.rs). While a game runs nothing is
+//! sent: the question waits and goes out by itself after the game.
 
 use crate::core;
 use crate::history::{Entry, History};
+use crate::picture::Picture;
 use crate::watcher::State;
 use crate::{ChatRow, RowKind};
 use serde_json::{Value, json};
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant};
 const FLUSH: Duration = Duration::from_millis(80);
 /// How long after a broken answer a pause of the models can still be its reason: a client asks for the state every 2 s.
 const LATE_PAUSE: Duration = Duration::from_secs(20);
+/// In one question; they fit in a row of the smallest window.
+const PICTURES: usize = 5;
 /// The window shows Markdown without these.
 const SYSTEM: &str = "Answer in the language of the question. Format with simple Markdown: no HTML, no LaTeX, no images.";
 
@@ -92,6 +96,21 @@ enum Phase {
 pub struct Message {
     pub mine: bool,
     pub text: String,
+    pub pictures: Vec<Picture>,
+}
+
+impl Message {
+    fn for_model(&self) -> Value {
+        let role = if self.mine { "user" } else { "assistant" };
+        if self.pictures.is_empty() {
+            return json!({ "role": role, "content": self.text });
+        }
+        let mut content: Vec<_> = self.pictures.iter().map(|p| json!({ "type": "image_url", "image_url": { "url": p.url() } })).collect();
+        if !self.text.is_empty() {
+            content.push(json!({ "type": "text", "text": self.text }));
+        }
+        json!({ "role": role, "content": content })
+    }
 }
 
 pub struct Chat {
@@ -99,9 +118,11 @@ pub struct Chat {
     history: History,
     /// The file of this conversation, None before its first question.
     file: Option<u64>,
-    /// Why the conversation could not be saved.
-    unsaved: Option<String>,
+    /// What went wrong beside the answers: a conversation was not saved, a picture not read.
+    note: Option<String>,
     messages: Vec<Message>,
+    /// The pictures of the question that is being written.
+    draft: Vec<Picture>,
     phase: Phase,
     state: State,
     /// Of the running request: events of an earlier one are ignored.
@@ -116,8 +137,9 @@ impl Chat {
             source: None,
             history,
             file: None,
-            unsaved: None,
+            note: None,
             messages: Vec::new(),
+            draft: Vec::new(),
             phase: Phase::Idle,
             state: State::Free,
             id: 0,
@@ -141,12 +163,12 @@ impl Chat {
         match self.history.load(file) {
             Ok(messages) => {
                 self.cancel();
-                (self.messages, self.file, self.unsaved) = (messages, Some(file), None);
+                (self.messages, self.file, self.note) = (messages, Some(file), None);
                 if self.messages.last().is_some_and(|m| m.mine) {
                     self.phase = Phase::Failed { text: "На этот вопрос ещё нет ответа.".into(), broken: false, at: Instant::now() };
                 }
             }
-            Err(e) => self.unsaved = Some(format!("Разговор не открылся: {e}")),
+            Err(e) => self.note = Some(format!("Разговор не открылся: {e}")),
         }
         self.show();
     }
@@ -156,7 +178,7 @@ impl Chat {
             self.clear();
         }
         if let Err(e) = self.history.delete(file) {
-            self.unsaved = Some(format!("Разговор не удалился: {e}"));
+            self.note = Some(format!("Разговор не удалился: {e}"));
             self.show();
         }
     }
@@ -168,19 +190,42 @@ impl Chat {
             let file = *self.file.get_or_insert_with(|| self.history.new_id());
             self.history.save(file, &self.messages)
         };
-        self.unsaved = saved.err().map(|e| format!("Разговор не сохранился: {e}"));
+        self.note = saved.err().map(|e| format!("Разговор не сохранился: {e}"));
     }
 
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::Waiting | Phase::Running { .. })
     }
 
+    pub fn draft(&self) -> impl Iterator<Item = slint::Image> {
+        self.draft.iter().map(Picture::image)
+    }
+
+    pub fn attach(&mut self, pictures: Vec<Result<Picture, String>>) {
+        self.note = None;
+        for picture in pictures {
+            match picture {
+                Ok(_) if self.draft.len() == PICTURES => self.note = Some(format!("В один вопрос помещается до {PICTURES} картинок.")),
+                Ok(picture) => self.draft.push(picture),
+                Err(e) => self.note = Some(e),
+            }
+        }
+        self.show();
+    }
+
+    pub fn detach(&mut self, index: usize) {
+        if index < self.draft.len() {
+            self.draft.remove(index);
+        }
+    }
+
     pub fn send(&mut self, text: &str) {
         let text = text.trim();
-        if self.busy() || text.is_empty() {
+        if self.busy() || text.is_empty() && self.draft.is_empty() {
             return;
         }
-        self.messages.push(Message { mine: true, text: text.into() });
+        let pictures = std::mem::take(&mut self.draft);
+        self.messages.push(Message { mine: true, text: text.into(), pictures });
         self.ask();
     }
 
@@ -194,7 +239,12 @@ impl Chat {
     /// Gives back a question that has no answer yet.
     pub fn stop(&mut self) -> Option<String> {
         self.cancel();
-        let question = self.messages.pop_if(|m| m.mine).map(|m| m.text);
+        let question = self.messages.pop_if(|m| m.mine).map(|m| {
+            if self.draft.is_empty() {
+                self.draft = m.pictures;
+            }
+            m.text
+        });
         self.save();
         self.show();
         question
@@ -204,7 +254,7 @@ impl Chat {
     pub fn clear(&mut self) {
         self.cancel();
         self.messages.clear();
-        (self.file, self.unsaved) = (None, None);
+        (self.file, self.note) = (None, None);
         self.show();
     }
 
@@ -247,7 +297,7 @@ impl Chat {
         self.show();
         let id = self.id;
         let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
-        messages.extend(self.messages.iter().map(|m| json!({ "role": if m.mine { "user" } else { "assistant" }, "content": m.text })));
+        messages.extend(self.messages.iter().map(Message::for_model));
         std::thread::spawn(move || {
             let send = |event| crate::with_ui(move |ui| ui.chat_event(id, event));
             let last = request(&source, messages, &stop, &send);
@@ -264,7 +314,7 @@ impl Chat {
             Event::Thinking => *thinking = true,
             Event::Text(text) => match self.messages.last_mut().filter(|m| !m.mine) {
                 Some(answer) => answer.text += &text,
-                None => self.messages.push(Message { mine: false, text }),
+                None => self.messages.push(Message { mine: false, text, pictures: Vec::new() }),
             },
             Event::Done if self.messages.last().is_some_and(|m| m.mine) => {
                 self.phase = Phase::Failed { text: "Модель ничего не ответила.".into(), broken: false, at: Instant::now() };
@@ -288,7 +338,10 @@ impl Chat {
         let mut rows = Vec::new();
         for (i, message) in self.messages.iter().enumerate() {
             if message.mine {
-                rows.push(row(RowKind::Question, &message.text));
+                rows.extend(message.pictures.iter().map(|p| ChatRow { picture: p.image(), ..row(RowKind::Picture, &p.name) }));
+                if !message.text.is_empty() {
+                    rows.push(row(RowKind::Question, &message.text));
+                }
                 continue;
             }
             rows.extend(answer_rows(&message.text));
@@ -307,7 +360,7 @@ impl Chat {
             Phase::Failed { text, .. } => rows.push(row(RowKind::Error, text)),
             _ => {}
         }
-        rows.extend(self.unsaved.iter().map(|text| row(RowKind::Wait, text)));
+        rows.extend(self.note.iter().map(|text| row(RowKind::Wait, text)));
         while self.rows.row_count() > rows.len() {
             self.rows.remove(self.rows.row_count() - 1);
         }
@@ -345,6 +398,9 @@ fn request(source: &Source, messages: Vec<Value>, stop: &AtomicBool, send: &impl
             let text = answer.body_mut().read_to_string().unwrap_or_default();
             if text.contains("exceed_context") || text.contains("context size") {
                 return Event::Failed("Разговор стал слишком длинным. Начните новый.".into());
+            }
+            if text.contains("image input is not supported") {
+                return Event::Failed("Эта модель не видит картинок. Начните новый разговор без них.".into());
             }
             Event::Broken(format!("Модель не ответила (код {status})."))
         }
@@ -397,7 +453,7 @@ enum Part {
 }
 
 fn row(kind: RowKind, plain: &str) -> ChatRow {
-    ChatRow { kind, plain: plain.into(), text: StyledText::default() }
+    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default() }
 }
 
 fn answer_rows(answer: &str) -> Vec<ChatRow> {
@@ -513,6 +569,7 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::tests::sample;
     use std::cell::RefCell;
 
     #[test]
@@ -585,6 +642,28 @@ mod tests {
         chat.event(old, Event::Text("поздно".into()));
         assert!(chat.messages.is_empty() && !chat.busy() && chat.rows.row_count() == 0);
         assert!(chat.list().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn pictures_go_with_a_question() {
+        let folder = std::env::temp_dir().join(format!("llm-manager-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut chat = Chat::new(History::new(folder.clone()));
+        chat.source = Some(Source::Server("/nowhere".into()));
+        chat.set_state(State::Game);
+        chat.attach((0..7).map(|_| Ok(sample(4, 4))).collect());
+        assert!(chat.draft.len() == PICTURES && chat.note.is_some());
+        chat.detach(0);
+        chat.send("");
+        assert!(chat.draft.is_empty() && chat.messages[0].pictures.len() == 4);
+        assert_eq!(chat.messages[0].for_model()["content"].as_array().unwrap().len(), 4);
+        chat.stop();
+        assert!(chat.draft.len() == 4 && chat.messages.is_empty());
+        chat.send("что тут?");
+        let content = chat.messages[0].for_model()["content"].clone();
+        assert!(content[0]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,") && content[4]["text"] == "что тут?");
+        assert_eq!(Chat::new(History::new(folder.clone())).messages[0].pictures.len(), 4);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
