@@ -6,6 +6,12 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.6.0 - 2026-12-23
+
+- One chat history for all computers: the server keeps every conversation with its pictures, a client has a copy that can be
+  read while the server is off, and changes appear on the other computers within seconds. Conversations from before are put
+  together. One that went on in two places at once becomes two, so nothing is lost.
+
 ## 1.5.0 - 2026-12-23
 
 - Pictures in the chat: from the clipboard, as a copied file or dropped into the window, up to five in a question. They are

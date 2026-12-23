@@ -18,6 +18,7 @@ mod inbox;
 mod laptop;
 mod picture;
 mod setup;
+mod sync;
 mod swap;
 mod watcher;
 #[cfg_attr(windows, path = "win.rs")]
@@ -428,6 +429,13 @@ impl Ui {
 
     fn chat_event(&mut self, id: u64, event: chat::Event) {
         self.chat.event(id, event);
+        self.update_chat(false);
+    }
+
+    /// Another computer has changed the conversations.
+    fn chats_changed(&mut self) {
+        self.chat.refresh();
+        self.show_history();
         self.update_chat(false);
     }
 

@@ -118,6 +118,8 @@ pub struct Chat {
     history: History,
     /// The file of this conversation, None before its first question.
     file: Option<u64>,
+    /// The version of the file that `messages` come from.
+    seen: Option<u64>,
     /// What went wrong beside the answers: a conversation was not saved, a picture not read.
     note: Option<String>,
     messages: Vec<Message>,
@@ -137,6 +139,7 @@ impl Chat {
             source: None,
             history,
             file: None,
+            seen: None,
             note: None,
             messages: Vec::new(),
             draft: Vec::new(),
@@ -158,11 +161,17 @@ impl Chat {
     /// Another conversation from the history.
     pub fn open(&mut self, file: u64) {
         if self.file == Some(file) {
-            return;
+            return self.refresh();
         }
+        self.read(file);
+    }
+
+    fn read(&mut self, file: u64) {
+        let seen = self.history.version(file);
         match self.history.load(file) {
             Ok(messages) => {
                 self.cancel();
+                self.seen = seen;
                 (self.messages, self.file, self.note) = (messages, Some(file), None);
                 if self.messages.last().is_some_and(|m| m.mine) {
                     self.phase = Phase::Failed { text: "На этот вопрос ещё нет ответа.".into(), broken: false, at: Instant::now() };
@@ -171,6 +180,15 @@ impl Chat {
             Err(e) => self.note = Some(format!("Разговор не открылся: {e}")),
         }
         self.show();
+    }
+
+    /// Shows what another computer has added to this conversation.
+    pub fn refresh(&mut self) {
+        let Some(file) = self.file.filter(|_| !self.busy()) else { return };
+        if self.history.version(file) == self.seen {
+            return;
+        }
+        if self.history.list().iter().any(|e| e.id == file) { self.read(file) } else { self.clear() }
     }
 
     pub fn delete(&mut self, file: u64) {
@@ -188,7 +206,7 @@ impl Chat {
             self.file.take().map_or(Ok(()), |file| self.history.delete(file))
         } else {
             let file = *self.file.get_or_insert_with(|| self.history.new_id());
-            self.history.save(file, &self.messages)
+            self.history.save(file, &self.messages, self.seen).map(|(file, version)| (self.file, self.seen) = (Some(file), Some(version)))
         };
         self.note = saved.err().map(|e| format!("Разговор не сохранился: {e}"));
     }
@@ -224,6 +242,7 @@ impl Chat {
         if self.busy() || text.is_empty() && self.draft.is_empty() {
             return;
         }
+        self.refresh();
         let pictures = std::mem::take(&mut self.draft);
         self.messages.push(Message { mine: true, text: text.into(), pictures });
         self.ask();
@@ -254,7 +273,7 @@ impl Chat {
     pub fn clear(&mut self) {
         self.cancel();
         self.messages.clear();
-        (self.file, self.note) = (None, None);
+        (self.file, self.seen, self.note) = (None, None, None);
         self.show();
     }
 

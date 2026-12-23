@@ -19,16 +19,31 @@ let rows = [['Правка парсера логов', 'идёт 3 мин'], ['�
 let game = false;
 let accept = false, pairName = null, paused = false, opened = 0;
 const actions = [];
+// What the desktop has of the chat: a conversation from before.
+const chats = new Map([['5.json', '{"title":"from the PC","updated":1798035007668,"messages":[{"role":"user","content":"from the PC"}]}']]);
+let revision = 1;
 const state = () => game ? JSON.stringify({ state: 'game', title: 'Идёт игра', text: '', button: '', note: '', listTitle: '', rows: [] }) : JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
   button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows });
 const server = http.createServer(async (req, res) => {
-  let body = '';
-  for await (const c of req) body += c;
+  const parts = [];
+  for await (const c of req) parts.push(c);
+  const bytes = Buffer.concat(parts), body = bytes.toString();
   const answer = (code, text = '') => { res.writeHead(code); res.end(text); };
   if (req.url === '/hello') return answer(200, '{"app":"llm-manager"}');
   if (req.url === '/pair') { pairName = JSON.parse(body).name; return accept ? answer(200, JSON.stringify({ key: KEY })) : answer(202); }
   if (req.headers.authorization !== `Bearer ${KEY}`) return answer(401);
-  if (req.url.startsWith('/state')) { if (req.url.endsWith('?open')) opened++; return answer(200, state()); }
+  if (req.url.startsWith('/state')) { if (req.url.endsWith('?open')) opened++; return answer(200, `{"chats":${revision},${state().slice(1)}`); }
+  if (req.url === '/chats') return answer(200, JSON.stringify([...chats].filter(([f]) => f.endsWith('.json')).map(([f, text]) => {
+    const { updated, deleted } = JSON.parse(text);
+    return { id: parseInt(f), updated, deleted: !!deleted, pictures: [...chats.keys()].filter((p) => p.startsWith(`${parseInt(f)}-`)).map((p) => p.slice(p.indexOf('-') + 1)) };
+  })));
+  if (req.url.startsWith('/chats/')) {
+    const file = req.url.slice(7).split('?')[0];
+    if (req.method === 'GET') return chats.has(file) ? answer(200, chats.get(file)) : answer(404);
+    chats.set(file, bytes);
+    revision++;
+    return answer(204);
+  }
   if (req.url === '/action') { actions.push(body); paused = body === 'pause'; return answer(204); }
   answer(400);
 }).listen(8081, '127.0.0.1');
@@ -194,14 +209,20 @@ try {
   if (questions.length !== 1) throw new Error('a question was sent during a game');
   game = false;
   await waitFor('a question from the time of a game is answered after it', () => questions[1] === 'second', 10);
-  const saved = () => fs.readdirSync(path.join(home, 'chats')).map((f) => JSON.parse(fs.readFileSync(path.join(home, 'chats', f), 'utf8')));
-  await waitFor('the conversation is on the disk', () => { const [chat] = saved(); return chat.title === 'first' && chat.messages.length === 4; }, 10);
+  const saved = () => fs.readdirSync(path.join(home, 'chats')).filter((f) => /^\d+\.json$/.test(f)).map((f) => JSON.parse(fs.readFileSync(path.join(home, 'chats', f), 'utf8')));
+  await waitFor('the conversation is on the disk', () => saved().find((c) => c.title === 'first')?.messages.length === 4, 10);
+  await waitFor('a conversation of the desktop is here', () => saved().some((c) => c.title === 'from the PC'), 10);
   spawnSync('osascript', ['-e', `set the clipboard to (read (POSIX file "${path.join(shots, '9-chat.png')}") as «class PNGf»)`], { timeout: 20000 });
   spawnSync('osascript', ['-e', 'tell application "System Events" to keystroke "v" using command down'], { timeout: 20000 });
   await sleep(2000);
   shot('11-chat-picture');
   type('third');
   await waitFor('a picture from the clipboard goes with a question', () => /^data:image\/(png|jpeg);base64,/.test(questions[2]?.[0]?.image_url?.url) && questions[2][1].text === 'third', 8);
+  await waitFor('the desktop gets the conversation with the picture', () => {
+    const sent = [...chats].find(([, text]) => text.includes('"third"'));
+    const picture = sent && JSON.parse(sent[1]).messages[4].pictures[0];
+    return picture && fs.readFileSync(path.join(home, 'chats', `${parseInt(sent[0])}-${picture}`)).equals(chats.get(`${parseInt(sent[0])}-${picture}`));
+  }, 10);
   spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
   await waitFor('the main window is left', () => windows() === '1' && frame()[0] === x, 8);
   const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));

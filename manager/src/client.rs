@@ -2,6 +2,7 @@
 //! connects a new laptop. Reads the endpoint from ~/.llm-harness/config.json, like the hooks and skills do.
 
 use crate::core::{self, Row};
+use crate::history::{self, History};
 use crate::inbox::{PAIR_HEADER, pair_code};
 use crate::laptop as os;
 use crate::setup::{self, Steps};
@@ -12,12 +13,17 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_secs(2);
 /// How often the desktop is asked while nobody looks at the window.
 const BACKGROUND: Duration = Duration::from_secs(15);
 const ANSWER: Duration = Duration::from_secs(3);
+/// For a conversation or one of its pictures.
+const TRANSFER: Duration = Duration::from_secs(60);
+/// After an exchange of the conversations that failed.
+const SYNC_AGAIN: Duration = Duration::from_secs(20);
 /// The model of the server when it does not say another one.
 const MODEL: &str = "qwen4-35b-a3b";
 /// The same as in README.md.
@@ -40,6 +46,9 @@ pub fn log(text: &str) {
 fn user_home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
 }
+
+/// The revisions of the conversations on the desktop and here.
+type Revisions = (u64, u64);
 
 /// Where the desktop answers.
 struct Desktop {
@@ -67,6 +76,9 @@ pub struct Client {
     asked: Option<Instant>,
     failures: u32,
     journals: [Journal; 2],
+    /// When the conversations were last the same.
+    synced: Option<Revisions>,
+    syncing: Option<JoinHandle<Option<Revisions>>>,
 }
 
 fn view(state: State, title: &str, text: &str, button: &str, note: &str) -> View {
@@ -84,6 +96,8 @@ impl Client {
             asked: None,
             failures: 0,
             journals: [Journal::new(logs.join("delegations.jsonl")), Journal::new(logs.join("gen.jsonl"))],
+            synced: None,
+            syncing: None,
         }
     }
 
@@ -116,6 +130,7 @@ impl Client {
     fn connect(&mut self, endpoint: &Value) {
         self.asked = None;
         self.failures = 0;
+        self.synced = None;
         match read_key(endpoint) {
             Ok(key) => self.stage = Stage::Connected(Desktop { url: tasks_url(endpoint), key }),
             Err(_) => self.stage = Stage::Search,
@@ -163,6 +178,10 @@ impl Client {
                     Ok((200, body)) if parse_state(&body).is_some() => {
                         self.failures = 0;
                         self.view = parse_state(&body).unwrap();
+                        let chats = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["chats"].as_u64());
+                        if let Some(there) = chats {
+                            sync_chats(&mut self.synced, &mut self.syncing, desktop, there);
+                        }
                     }
                     Ok((200, _)) => {} // has only just started
                     Ok((401, _)) => self.view = view(State::Fault, "Нет доступа", "Ключ на ПК изменился.", "Подключить заново", ""),
@@ -312,6 +331,47 @@ fn request(method: &str, url: &str, key: Option<&str>, body: &str) -> Result<(u1
     };
     let mut answer = answer.map_err(|e| e.to_string())?;
     let body = answer.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    Ok((answer.status().as_u16(), body))
+}
+
+/// Starts the exchange of the conversations when one has changed on either side; big pictures do not hold up the state.
+fn sync_chats(synced: &mut Option<Revisions>, running: &mut Option<JoinHandle<Option<Revisions>>>, desktop: &Desktop, there: u64) {
+    if let Some(thread) = running.take_if(|t| t.is_finished()) {
+        *synced = thread.join().unwrap_or_default();
+    }
+    if running.is_some() || *synced == Some((there, history::revision())) {
+        return;
+    }
+    let (url, key) = (desktop.url.clone(), desktop.key.clone());
+    *running = Some(std::thread::spawn(move || {
+        let before = (there, history::revision());
+        let folder = home().join("chats");
+        let result = crate::sync::run(&History::new(folder.clone()), &folder, &|method, path, body| transfer(&url, &key, method, path, body));
+        if history::revision() != before.1 {
+            crate::with_ui(crate::Ui::chats_changed);
+        }
+        match result {
+            Ok(whole) => Some(before).filter(|_| whole),
+            Err(e) => {
+                log(&format!("the conversations were not exchanged: {e}"));
+                std::thread::sleep(SYNC_AGAIN);
+                None
+            }
+        }
+    }));
+}
+
+/// The status and the answer. Err: no answer.
+pub fn transfer(url: &str, key: &str, method: &str, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let config = ureq::Agent::config_builder().proxy(None).timeout_connect(Some(ANSWER)).timeout_global(Some(TRANSFER)).http_status_as_error(false);
+    let agent: ureq::Agent = config.build().into();
+    let (url, authorization) = (format!("{url}{path}"), format!("Bearer {key}"));
+    let answer = match method {
+        "POST" => agent.post(&url).header("Authorization", &authorization).send(body),
+        _ => agent.get(&url).header("Authorization", &authorization).call(),
+    };
+    let mut answer = answer.map_err(|e| e.to_string())?;
+    let body = answer.body_mut().with_config().limit(50_000_000).read_to_vec().map_err(|e| e.to_string())?;
     Ok((answer.status().as_u16(), body))
 }
 

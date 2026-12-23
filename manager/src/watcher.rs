@@ -5,6 +5,7 @@
 //!   - While a game runs only the game's own process is checked: no GPU queries, no list of programs.
 
 use crate::core::{self, Game, GameFolder, Marks, Mode, Phase, Row, Tasks};
+use crate::history::History;
 use crate::inbox::{Inbox, Post};
 use crate::setup::{self, Install, Steps};
 use crate::swap::{Job, SwapClient};
@@ -456,7 +457,7 @@ impl Watcher {
         if self.inbox.is_none()
             && let (Ok(port), Ok(key)) = (core::port(cfg), read_key(cfg))
         {
-            match crate::inbox::start(port + 1, &key, json!({ "model": cfg["alias"], "context": cfg["slotCtx"] })) {
+            match crate::inbox::start(port + 1, &key, json!({ "model": cfg["alias"], "context": cfg["slotCtx"] }), History::new(crate::client::home().join("chats"))) {
                 Ok(inbox) => self.inbox = Some(inbox),
                 Err(e) => self.log(&format!("no task list, port {}: {e}", port + 1)),
             }

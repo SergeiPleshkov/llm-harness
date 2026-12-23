@@ -188,6 +188,11 @@ try {
   Start-Sleep -Seconds 1
 
   # The history.
+  function Assert-Chats([int]$Count) {
+    $chats = @(Invoke-RestMethod "$u/chats" -Headers $auth -TimeoutSec 30 | ForEach-Object { $_ } | Where-Object { -not $_.deleted })
+    if ($chats.Count -ne $Count -or -not $chats[0].pictures) { throw "clients see other conversations: $($chats | ConvertTo-Json -Compress)" }
+    Write-Host 'ok   clients see the conversation and its picture'
+  }
   function Push-Chat([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
   Push-Chat 'Новый разговор'
   Wait-For 'a new conversation is empty' { (Get-ChatText) -notmatch 'answer' } 5
@@ -196,6 +201,13 @@ try {
   Save-Shot 'chat-history' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
   Push-Chat 'первый вопрос'
   Wait-For 'it opens again' { (Get-ChatText) -match 'answer' } 5
+  Assert-Chats 1
+  Push-Chat 'История'
+  $chat = '{"title":"from the Mac","updated":1798035007668,"messages":[{"role":"user","content":"from the Mac"},{"role":"assistant","content":"an answer there"}]}'
+  Invoke-WebRequest "$u/chats/77.json?was=0" -Method Post -Body $chat -Headers $auth -UseBasicParsing -TimeoutSec 30 | Out-Null
+  Wait-For 'a conversation of a client appears in the open history' { (Get-ChatText) -match 'from the Mac' } 5
+  Push-Chat 'from the Mac'
+  Wait-For 'and opens' { (Get-ChatText) -match 'an answer there' } 5
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5

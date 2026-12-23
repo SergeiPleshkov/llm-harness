@@ -1,5 +1,6 @@
-//! Conversations on the disk: one file for each in ~/.llm-harness/chats, on the computer where the chat window was. The
-//! pictures of conversation 5 lie beside 5.json as 5-<name>.
+//! Conversations on the disk: one file for each in ~/.llm-harness/chats. The pictures of conversation 5 lie beside 5.json
+//! as 5-<name>. The server has all of them, and every client has a copy: see sync.rs. So the file of a deleted conversation
+//! stays, without the messages, to tell the other computers. The version of a conversation is the time of its last change.
 
 use crate::chat::Message;
 use crate::core;
@@ -7,10 +8,17 @@ use crate::picture::Picture;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const TITLE: usize = 80;
 
+/// The window, the server for the clients and the exchange with the server change the same files.
+static LOCK: Mutex<()> = Mutex::new(());
+static REVISION: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(now()));
+
+#[derive(Clone)]
 pub struct History {
     folder: PathBuf,
 }
@@ -19,12 +27,48 @@ pub struct History {
 pub struct Entry {
     pub id: u64,
     pub title: String,
-    /// Seconds since 1970.
+    /// Milliseconds since 1970.
     pub updated: u64,
+    pub deleted: bool,
+}
+
+/// Different after every change of a conversation, and after a restart.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+fn changed() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn lock() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// LLM Manager 1.5 wrote seconds.
+pub fn version_of(chat: &Value) -> Option<u64> {
+    let updated = chat["updated"].as_u64()?;
+    Some(if updated < 100_000_000_000 { updated * 1000 } else { updated })
+}
+
+pub fn pictures_of(chat: &Value) -> Vec<String> {
+    let messages = chat["messages"].as_array().into_iter().flatten();
+    messages.flat_map(|m| m["pictures"].as_array().into_iter().flatten()).filter_map(|p| p.as_str()).map(Into::into).collect()
+}
+
+/// "5.json" -> (5, None), "5-17.png" -> (5, "17.png"); None for any other name.
+pub fn parse_name(file: &str) -> Option<(u64, Option<&str>)> {
+    let number = |s: &str| if s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
+    if let Some(id) = file.strip_suffix(".json") {
+        return Some((number(id)?, None));
+    }
+    let (id, picture) = file.split_once('-')?;
+    number(picture.strip_suffix(".png").or_else(|| picture.strip_suffix(".jpg"))?)?;
+    Some((number(id)?, Some(picture)))
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
 impl History {
@@ -38,18 +82,23 @@ impl History {
 
     /// For a new conversation: the time in milliseconds, or the next number that is free.
     pub fn new_id(&self) -> u64 {
-        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let time = now();
         (time..).find(|id| !self.file(*id).exists()).unwrap_or(time)
     }
 
-    /// The latest first. A file that cannot be read is left out.
+    /// The latest first.
     pub fn list(&self) -> Vec<Entry> {
+        self.all().into_iter().filter(|e| !e.deleted).collect()
+    }
+
+    /// With the deleted ones. A file that cannot be read is left out.
+    pub fn all(&self) -> Vec<Entry> {
         let files = std::fs::read_dir(&self.folder).into_iter().flatten().flatten();
         let entry = |file: std::fs::DirEntry| {
             let path = file.path();
             let id = path.file_name()?.to_str()?.strip_suffix(".json")?.parse().ok()?;
             let chat = core::read_json(&path).ok()?;
-            Some(Entry { id, title: core::text(&chat["title"]), updated: chat["updated"].as_u64()? })
+            Some(Entry { id, title: core::text(&chat["title"]), updated: version_of(&chat)?, deleted: chat["deleted"] == true })
         };
         let mut entries: Vec<_> = files.filter_map(entry).collect();
         entries.sort_by_key(|e| std::cmp::Reverse((e.updated, e.id)));
@@ -74,25 +123,88 @@ impl History {
         messages.map(message).collect()
     }
 
-    fn picture(&self, id: u64, name: &str) -> PathBuf {
+    pub fn version(&self, id: u64) -> Option<u64> {
+        version_of(&core::read_json(&self.file(id)).ok()?)
+    }
+
+    pub fn picture(&self, id: u64, name: &str) -> PathBuf {
         self.folder.join(format!("{id}-{name}"))
     }
 
     /// Deletes the pictures of a conversation, but not those with these names.
-    fn delete_pictures(&self, id: u64, keep: &[&str]) {
+    fn delete_pictures(&self, id: u64, keep: &[String]) {
         for file in std::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let name = file.file_name();
-            if name.to_str().and_then(|n| n.strip_prefix(&format!("{id}-"))).is_some_and(|n| !keep.contains(&n)) {
+            if name.to_str().and_then(|n| n.strip_prefix(&format!("{id}-"))).is_some_and(|n| !keep.iter().any(|k| k == n)) {
                 let _ = std::fs::remove_file(file.path());
             }
         }
     }
 
+    /// The names of the pictures that are here.
+    pub fn pictures(&self, id: u64) -> Vec<String> {
+        let files = std::fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        files.filter_map(|f| parse_name(f.file_name().to_str()?).filter(|n| n.0 == id)?.1.map(Into::into)).collect()
+    }
+
+    /// As it is on the disk.
+    pub fn read(&self, id: u64) -> Result<Value, String> {
+        core::read_json(&self.file(id))
+    }
+
+    /// Takes a conversation from another computer, if it still has the version `was` here. Its pictures come first.
+    pub fn put(&self, id: u64, chat: &Value, was: Option<u64>) -> Result<bool, String> {
+        let _lock = lock();
+        if self.version(id) != was {
+            return Ok(false);
+        }
+        self.write(id, chat)?;
+        Ok(true)
+    }
+
+    /// The same conversation once more, as a new one.
+    pub fn copy(&self, id: u64) -> Result<u64, String> {
+        let _lock = lock();
+        let (chat, new) = (self.read(id)?, self.new_id());
+        for name in self.pictures(id) {
+            std::fs::copy(self.picture(id, &name), self.picture(new, &name)).map_err(|e| e.to_string())?;
+        }
+        self.write(new, &chat)?;
+        Ok(new)
+    }
+
     /// The old file stays whole until the new one is written.
-    pub fn save(&self, id: u64, messages: &[Message]) -> Result<(), String> {
+    fn write(&self, id: u64, chat: &Value) -> Result<(), String> {
+        let (file, new) = (self.file(id), self.folder.join(format!("{id}.new")));
+        let written = std::fs::create_dir_all(&self.folder).and_then(|()| std::fs::write(&new, format!("{chat:#}\n"))).and_then(|()| std::fs::rename(&new, &file));
+        written.map_err(|e| format!("{}: {e}", file.display()))?;
+        self.delete_pictures(id, &pictures_of(chat));
+        changed();
+        Ok(())
+    }
+
+    pub fn write_picture(&self, id: u64, name: &str, data: &[u8]) -> Result<(), String> {
+        let file = self.picture(id, name);
+        if file.exists() {
+            return Ok(());
+        }
+        // Never a half of a picture under its name.
+        let new = self.folder.join(format!("{id}-{name}.new"));
+        let written = std::fs::create_dir_all(&self.folder).and_then(|()| std::fs::write(&new, data)).and_then(|()| std::fs::rename(&new, &file));
+        written.map_err(|e| format!("{}: {e}", file.display()))
+    }
+
+    /// `seen` is the version that `messages` go on from. When another computer has changed the conversation since, they
+    /// become a conversation of their own. Returns the number and the version.
+    pub fn save(&self, id: u64, messages: &[Message], seen: Option<u64>) -> Result<(u64, u64), String> {
+        let _lock = lock();
+        let current = self.version(id);
+        let id = if current.is_some() && current != seen { self.new_id() } else { id };
         let title = messages.first().and_then(|m| m.text.lines().next()).unwrap_or("Картинка");
         let title: String = title.chars().take(TITLE).collect();
-        let pictures: Vec<_> = messages.iter().flat_map(|m| &m.pictures).collect();
+        for picture in messages.iter().flat_map(|m| &m.pictures) {
+            self.write_picture(id, &picture.name, &picture.data)?;
+        }
         let role = |m: &Message| if m.mine { "user" } else { "assistant" };
         let message = |m: &Message| {
             let mut message = json!({ "role": role(m), "content": m.text });
@@ -102,38 +214,27 @@ impl History {
             message
         };
         let messages: Vec<_> = messages.iter().map(message).collect();
-        let chat = json!({ "title": title, "updated": now(), "messages": messages });
-        let (file, new) = (self.file(id), self.folder.join(format!("{id}.new")));
-        let write = || {
-            std::fs::create_dir_all(&self.folder)?;
-            for picture in &pictures {
-                let file = self.picture(id, &picture.name);
-                if !file.exists() {
-                    std::fs::write(file, &*picture.data)?;
-                }
-            }
-            std::fs::write(&new, format!("{chat:#}\n"))?;
-            std::fs::rename(&new, &file)
-        };
-        write().map_err(|e: std::io::Error| format!("{}: {e}", file.display()))?;
-        self.delete_pictures(id, &pictures.iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
-        Ok(())
+        let updated = self.next_version(current);
+        self.write(id, &json!({ "title": title, "updated": updated, "messages": messages }))?;
+        Ok((id, updated))
+    }
+
+    fn next_version(&self, current: Option<u64>) -> u64 {
+        now().max(current.unwrap_or_default() + 1)
     }
 
     pub fn delete(&self, id: u64) -> Result<(), String> {
-        match std::fs::remove_file(self.file(id)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.to_string()),
-            _ => {
-                self.delete_pictures(id, &[]);
-                Ok(())
-            }
+        let _lock = lock();
+        match self.version(id) {
+            None if !self.file(id).exists() => Ok(()),
+            current => self.write(id, &json!({ "deleted": true, "updated": self.next_version(current) })),
         }
     }
 }
 
 /// "5 мин назад"
 pub fn ago(updated: u64) -> String {
-    match now().saturating_sub(updated) / 60 {
+    match now().saturating_sub(updated) / 60_000 {
         0 => "только что".into(),
         m @ 1..60 => format!("{m} мин назад"),
         m @ 60..1440 => format!("{} ч назад", m / 60),
@@ -153,35 +254,48 @@ mod tests {
         let history = History::new(folder.clone());
         assert!(history.list().is_empty());
         let message = |mine, text: &str| Message { mine, text: text.into(), pictures: Vec::new() };
-        history.save(5, &[message(true, "Первый вопрос\nещё строка"), message(false, "Ответ «да»")]).unwrap();
-        history.save(7, &[message(true, "Второй")]).unwrap();
+        let first = history.save(5, &[message(true, "Первый вопрос\nещё строка"), message(false, "Ответ «да»")], None).unwrap();
+        std::fs::write(folder.join("7.json"), r#"{"title":"Второй","updated":99999999999,"messages":[]}"#).unwrap(); // by 1.5
         std::fs::write(folder.join("8.json"), "{ broken").unwrap();
         std::fs::write(folder.join("notes.txt"), "").unwrap();
         let titles: Vec<_> = history.list().into_iter().map(|e| (e.id, e.title)).collect();
         assert_eq!(titles, [(7, "Второй".to_owned()), (5, "Первый вопрос".to_owned())]);
         let loaded = history.load(5).unwrap();
         assert!(loaded[0].mine && !loaded[1].mine && loaded[1].text == "Ответ «да»");
+        // Another computer has changed it since: nothing is lost.
+        let (copy, _) = history.save(5, &[message(true, "Другой")], Some(1)).unwrap();
+        assert!(first.0 == 5 && copy != 5 && history.load(5).unwrap().len() == 2);
+        history.delete(copy).unwrap();
         history.delete(5).unwrap();
-        history.delete(5).unwrap();
-        assert!(history.load(5).is_err() && history.load(8).is_err());
+        assert!(history.version(5) > Some(first.1) && history.list().len() == 1);
+        assert!(history.delete(6).is_ok() && history.load(8).is_err());
         // Pictures come and go with their messages.
         let mut question = message(true, "");
         question.pictures = vec![sample(9, 9), sample(8, 8)];
-        history.save(7, std::slice::from_ref(&question)).unwrap();
+        let (_, seen) = history.save(7, std::slice::from_ref(&question), history.version(7)).unwrap();
         question.pictures.pop();
-        history.save(7, std::slice::from_ref(&question)).unwrap();
+        history.save(7, std::slice::from_ref(&question), Some(seen)).unwrap();
         let loaded = history.load(7).unwrap();
         assert!(loaded[0].pictures.len() == 1 && loaded[0].pictures[0].data == question.pictures[0].data);
         assert_eq!(history.list()[0].title, "Картинка");
         let files = || std::fs::read_dir(&folder).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_str().unwrap().starts_with("7")).count();
         assert_eq!(files(), 2);
         history.delete(7).unwrap();
-        assert_eq!(files(), 0);
+        assert_eq!(files(), 1);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
+    fn knows_the_names_of_its_files() {
+        assert_eq!(parse_name("5.json"), Some((5, None)));
+        assert_eq!(parse_name("5-17.png"), Some((5, Some("17.png"))));
+        for name in ["../5.json", "5-../../x.png", "5-17.exe", "-1.json", "+5.json", "5-.png", "5-1.png.new", ""] {
+            assert_eq!(parse_name(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn says_how_long_ago() {
-        assert_eq!([0, 60 * 5, 3600 * 3, 86400 * 2].map(|s| ago(now() - s)), ["только что", "5 мин назад", "3 ч назад", "2 дн назад"]);
+        assert_eq!([0, 60 * 5, 3600 * 3, 86400 * 2].map(|s| ago(now() - s * 1000)), ["только что", "5 мин назад", "3 ч назад", "2 дн назад"]);
     }
 }
