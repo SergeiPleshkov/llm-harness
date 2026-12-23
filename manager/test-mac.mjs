@@ -165,8 +165,9 @@ try {
   await waitFor('the low window opens', () => windows() === '1', 8);
   await sleep(1000);
   if (frame()[1] !== y) throw new Error(`the low window opened in another place: ${frame()}`);
-  press('Чат');
-  await waitFor('the chat opens', () => windows() === '2', 8);
+  paused = false;
+  const openChat = (what) => waitFor(what, async () => { if (windows() === '1') press('Чат'); await sleep(1500); return windows() === '2'; });
+  await openChat('the chat opens');
   await sleep(1000);
   const type = (text) => { for (const key of [`keystroke "${text}"`, 'key code 36']) { spawnSync('osascript', ['-e', `tell application "System Events" to ${key}`], { timeout: 20000 }); spawnSync('sleep', ['0.5']); } };
   type('first');
@@ -179,8 +180,7 @@ try {
   const placed = system('get {position, size} of window "Чат"');
   spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
   await waitFor('Command-W closes only the chat', () => windows() === '1', 8);
-  press('Чат');
-  await waitFor('the chat opens again', () => windows() === '2', 8);
+  await openChat('the chat opens again');
   await sleep(1000);
   if (system('get {position, size} of window "Чат"') !== placed) throw new Error(`the chat forgot its place: ${placed}, now ${system('get {position, size} of window "Чат"')}`);
   game = true;
