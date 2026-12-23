@@ -1,6 +1,7 @@
 name: test
 on:
   push:
+    paths-ignore: [README.md, eval/README.md]
   pull_request:
 permissions:
   contents: read
@@ -43,6 +44,7 @@ jobs:
             ~/.cargo/registry
             manager/target
           key: manager-${{ hashFiles('manager/Cargo.lock') }}
+          restore-keys: manager-
       - run: cargo test --release --locked
         working-directory: manager
       - run: cargo build --release --locked
@@ -52,8 +54,9 @@ jobs:
         with: { node-version: 22 }
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File server/test/setup-e2e.ps1 -Exe manager/target/release/llm-manager.exe -Shots shots
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: github.ref == 'refs/heads/main'   # for the release; artifacts of all runs share 500 MB of the free plan
         with:
+          retention-days: 1
           name: llm-manager
           path: |
             manager/target/release/llm-manager.exe
@@ -74,6 +77,7 @@ jobs:
             ~/.cargo/registry
             manager/target
           key: mac-${{ hashFiles('manager/Cargo.lock') }}
+          restore-keys: mac-
       - run: cargo test --release --locked
         working-directory: manager
       - run: cargo build --release --locked
@@ -83,8 +87,9 @@ jobs:
         env:
           SHOTS_IN_LOG: ${{ github.ref != 'refs/heads/main' && '1' || '' }}
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: github.ref == 'refs/heads/main'   # for the release; artifacts of all runs share 500 MB of the free plan
         with:
+          retention-days: 1
           name: llm-manager-mac
           path: |
             manager/target/llm-manager-mac.zip
