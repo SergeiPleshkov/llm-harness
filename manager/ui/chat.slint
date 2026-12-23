@@ -8,6 +8,8 @@ export struct ChatRow {
     plain: string,
 }
 
+export struct HistoryRow { id: string, title: string, when: string }
+
 component Link inherits Rectangle {
     in property <string> text;
     callback clicked();
@@ -73,6 +75,34 @@ component Item inherits VerticalLayout {
     if root.item.kind == RowKind.copy: HorizontalLayout { alignment: start; Link { text: "Копировать ответ"; clicked => { root.copy(root.item.plain); } } }
 }
 
+component Conversation inherits Rectangle {
+    in property <HistoryRow> entry;
+    callback open();
+    callback delete();
+    property <bool> asks;   // whether to delete it
+
+    background: touch.has-hover ? #18253A : #121C2D;
+    border-color: #26364D;
+    border-width: 1px;
+    border-radius: 8px;
+    height: 44px;
+    accessible-role: button;
+    accessible-label: root.entry.title;
+    accessible-action-default => { root.open(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        Text { text: root.entry.title; color: #E5EAF2; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 40px; accessible-role: none; }
+        Text { text: root.entry.when; color: #91A8C4; font-size: 12px; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            Link { text: root.asks ? "Точно удалить?" : "Удалить"; clicked => { if (root.asks) { root.delete(); } else { root.asks = true; } } }
+        }
+    }
+}
+
 export component ChatWindow inherits Window {
     in property <string> model;             // "Qwen"
     in property <color> state-color: #64748B;
@@ -87,6 +117,11 @@ export component ChatWindow inherits Window {
     callback clear();
     callback retry();
     callback open-link(string);
+    in property <[HistoryRow]> history;
+    in-out property <bool> show-history;
+    callback read-history();
+    callback open-conversation(string);
+    callback delete-conversation(string);
 
     title: "Чат";
     icon: @image-url("llm-manager.png");
@@ -104,7 +139,7 @@ export component ChatWindow inherits Window {
         scroll.content-y = scroll.end;
     }
     function press() {
-        if (root.busy) { root.stop(); } else if (input.text != "") { root.send(input.text); }
+        if (root.busy) { root.stop(); } else if (input.text != "") { root.show-history = false; root.send(input.text); }
         input.focus();
     }
 
@@ -129,21 +164,47 @@ export component ChatWindow inherits Window {
                 Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.state-color; }
             }
             Text { text: root.state-title; color: #91A8C4; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                Link {
+                    text: root.show-history ? "Закрыть историю" : "История";
+                    clicked => {
+                        if (!root.show-history) { root.read-history(); }
+                        root.show-history = !root.show-history;
+                    }
+                }
+            }
             if root.rows.length > 0: VerticalLayout {
                 alignment: center;
-                Link { text: "Новый разговор"; clicked => { root.clear(); input.focus(); } }
+                padding-left: 8px;
+                Link { text: "Новый разговор"; clicked => { root.show-history = false; root.clear(); input.focus(); } }
             }
         }
 
         Rectangle {
             vertical-stretch: 1;
-            if root.rows.length == 0: VerticalLayout {
+            if root.show-history && root.history.length == 0: Text { text: "Разговоров пока нет."; color: #91A8C4; }
+            if root.show-history: ScrollView {
+                content-width: self.visible-width;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 7px;
+                    padding-right: 12px;
+                    for entry in root.history: Conversation {
+                        entry: entry;
+                        open => { root.open-conversation(entry.id); root.show-history = false; input.focus(); }
+                        delete => { root.delete-conversation(entry.id); }
+                    }
+                }
+            }
+            if !root.show-history && root.rows.length == 0: VerticalLayout {
                 alignment: center;
                 spacing: 6px;
                 Text { text: "Спросите " + root.model; color: #E5EAF2; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
-                Text { text: "Разговор остаётся на ваших компьютерах."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: "История разговоров хранится только на этом компьютере."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
             }
             scroll := ScrollView {
+                visible: !root.show-history;
                 in-out property <bool> follow: true;
                 out property <length> end: min(0px, self.visible-height - self.content-height);
                 content-width: self.visible-width;

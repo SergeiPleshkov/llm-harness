@@ -1,7 +1,7 @@
-//! A conversation with the local model. It lives as long as the program: closing the window keeps it, nothing is written
-//! to the disk. While a game runs nothing is sent: the question waits and goes out by itself after the game.
+//! A conversation with the local model, saved with every question and answer (history.rs). While a game runs nothing is sent: the question waits and goes out by itself after the game.
 
 use crate::core;
+use crate::history::{Entry, History};
 use crate::watcher::State;
 use crate::{ChatRow, RowKind};
 use serde_json::{Value, json};
@@ -89,13 +89,18 @@ enum Phase {
     Failed { text: String, broken: bool, at: Instant },
 }
 
-struct Message {
-    mine: bool,
-    text: String,
+pub struct Message {
+    pub mine: bool,
+    pub text: String,
 }
 
 pub struct Chat {
     pub source: Option<Source>,
+    history: History,
+    /// The file of this conversation, None before its first question.
+    file: Option<u64>,
+    /// Why the conversation could not be saved.
+    unsaved: Option<String>,
     messages: Vec<Message>,
     phase: Phase,
     state: State,
@@ -105,8 +110,65 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new() -> Self {
-        Self { source: None, messages: Vec::new(), phase: Phase::Idle, state: State::Free, id: 0, rows: Rc::default() }
+    /// Goes on with the latest conversation.
+    pub fn new(history: History) -> Self {
+        let mut chat = Self {
+            source: None,
+            history,
+            file: None,
+            unsaved: None,
+            messages: Vec::new(),
+            phase: Phase::Idle,
+            state: State::Free,
+            id: 0,
+            rows: Rc::default(),
+        };
+        if let Some(latest) = chat.history.list().first() {
+            chat.open(latest.id);
+        }
+        chat
+    }
+
+    pub fn list(&self) -> Vec<Entry> {
+        self.history.list()
+    }
+
+    /// Another conversation from the history.
+    pub fn open(&mut self, file: u64) {
+        if self.file == Some(file) {
+            return;
+        }
+        match self.history.load(file) {
+            Ok(messages) => {
+                self.cancel();
+                (self.messages, self.file, self.unsaved) = (messages, Some(file), None);
+                if self.messages.last().is_some_and(|m| m.mine) {
+                    self.phase = Phase::Failed { text: "На этот вопрос ещё нет ответа.".into(), broken: false, at: Instant::now() };
+                }
+            }
+            Err(e) => self.unsaved = Some(format!("Разговор не открылся: {e}")),
+        }
+        self.show();
+    }
+
+    pub fn delete(&mut self, file: u64) {
+        if self.file == Some(file) {
+            self.clear();
+        }
+        if let Err(e) = self.history.delete(file) {
+            self.unsaved = Some(format!("Разговор не удалился: {e}"));
+            self.show();
+        }
+    }
+
+    fn save(&mut self) {
+        let saved = if self.messages.is_empty() {
+            self.file.take().map_or(Ok(()), |file| self.history.delete(file))
+        } else {
+            let file = *self.file.get_or_insert_with(|| self.history.new_id());
+            self.history.save(file, &self.messages)
+        };
+        self.unsaved = saved.err().map(|e| format!("Разговор не сохранился: {e}"));
     }
 
     pub fn busy(&self) -> bool {
@@ -133,13 +195,16 @@ impl Chat {
     pub fn stop(&mut self) -> Option<String> {
         self.cancel();
         let question = self.messages.pop_if(|m| m.mine).map(|m| m.text);
+        self.save();
         self.show();
         question
     }
 
+    /// A new conversation; this one stays in the history.
     pub fn clear(&mut self) {
         self.cancel();
         self.messages.clear();
+        (self.file, self.unsaved) = (None, None);
         self.show();
     }
 
@@ -171,6 +236,7 @@ impl Chat {
         self.cancel();
         // What came before the answer broke off.
         self.messages.pop_if(|m| !m.mine);
+        self.save();
         let Some(source) = self.source.clone() else { return };
         if !allowed(self.state) {
             self.phase = Phase::Waiting;
@@ -211,6 +277,9 @@ impl Chat {
             Event::Broken(text) => self.phase = Phase::Failed { text, broken: true, at: Instant::now() },
             Event::Failed(text) => self.phase = Phase::Failed { text, broken: false, at: Instant::now() },
         }
+        if !matches!(self.phase, Phase::Running { .. }) {
+            self.save();
+        }
         self.show();
     }
 
@@ -238,6 +307,7 @@ impl Chat {
             Phase::Failed { text, .. } => rows.push(row(RowKind::Error, text)),
             _ => {}
         }
+        rows.extend(self.unsaved.iter().map(|text| row(RowKind::Wait, text)));
         while self.rows.row_count() > rows.len() {
             self.rows.remove(self.rows.row_count() - 1);
         }
@@ -486,11 +556,16 @@ mod tests {
 
     #[test]
     fn a_question_waits_for_the_end_of_a_game() {
-        let mut chat = Chat::new();
+        let folder = std::env::temp_dir().join(format!("llm-manager-chat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut chat = Chat::new(History::new(folder.clone()));
         chat.source = Some(Source::Server("/nowhere".into()));
         chat.set_state(State::Game);
         chat.send(" Привет ");
         assert!(matches!(chat.phase, Phase::Waiting));
+        // The program may end before the game does.
+        let later = Chat::new(History::new(folder.clone()));
+        assert!(later.messages.len() == 1 && matches!(later.phase, Phase::Failed { .. }));
         chat.set_state(State::Cooldown);
         assert!(matches!(chat.phase, Phase::Waiting));
         chat.set_state(State::Free);
@@ -509,6 +584,30 @@ mod tests {
         assert_eq!(chat.stop().as_deref(), Some("Привет"));
         chat.event(old, Event::Text("поздно".into()));
         assert!(chat.messages.is_empty() && !chat.busy() && chat.rows.row_count() == 0);
+        assert!(chat.list().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn conversations_are_kept_and_opened_again() {
+        let folder = std::env::temp_dir().join(format!("llm-manager-chats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut chat = Chat::new(History::new(folder.clone()));
+        chat.source = Some(Source::Server("/nowhere".into()));
+        for text in ["раз", "два"] {
+            chat.clear();
+            chat.send(text);
+            chat.event(chat.id, Event::Text(format!("ответ на {text}")));
+            chat.event(chat.id, Event::Done);
+        }
+        let first = chat.list().iter().find(|e| e.title == "раз").unwrap().id;
+        chat.open(first);
+        assert_eq!(chat.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["раз", "ответ на раз"]);
+        chat.delete(first);
+        assert!(chat.messages.is_empty());
+        let again = Chat::new(History::new(folder.clone()));
+        assert_eq!((again.messages.len(), again.list().len(), again.messages[1].text.as_str()), (2, 1, "ответ на два"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod chat;
 mod client;
 mod core;
 mod files;
+mod history;
 mod inbox;
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 #[cfg_attr(windows, path = "win_laptop.rs")]
@@ -226,7 +227,7 @@ impl Ui {
             tray_view: None,
             retry: Timer::default(),
             asked: None,
-            chat: Chat::new(),
+            chat: Chat::new(history::History::new(client::home().join("chats"))),
             chat_window: None,
             chat_place: None,
         }
@@ -336,6 +337,20 @@ impl Ui {
                 ui.update_chat(true);
             })
         });
+        window.on_read_history(|| with_ui(|ui| ui.show_history()));
+        window.on_open_conversation(|id| {
+            with_ui(move |ui| {
+                id.parse().into_iter().for_each(|id| ui.chat.open(id));
+                ui.update_chat(true);
+            })
+        });
+        window.on_delete_conversation(|id| {
+            with_ui(move |ui| {
+                id.parse().into_iter().for_each(|id| ui.chat.delete(id));
+                ui.show_history();
+                ui.update_chat(false);
+            })
+        });
         window.on_open_link(|url| {
             if url.starts_with("https://") || url.starts_with("http://") {
                 laptop::open(&url);
@@ -388,6 +403,12 @@ impl Ui {
     fn chat_event(&mut self, id: u64, event: chat::Event) {
         self.chat.event(id, event);
         self.update_chat(false);
+    }
+
+    fn show_history(&self) {
+        let Some(window) = &self.chat_window else { return };
+        let rows = self.chat.list().into_iter().map(|e| HistoryRow { id: e.id.to_string().into(), title: e.title.into(), when: history::ago(e.updated).into() });
+        window.set_history(model(rows));
     }
 
     fn update_chat(&self, show_end: bool) {

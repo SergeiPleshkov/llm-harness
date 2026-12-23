@@ -174,6 +174,16 @@ try {
   Stop-Process -Id $player.Id -Force
   Wait-For 'it is answered after the game' { (Get-ChatText) -match 'second answer' } 15
 
+  # The history.
+  function Push-Chat([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+  Push-Chat 'Новый разговор'
+  Wait-For 'a new conversation is empty' { (Get-ChatText) -notmatch 'answer' } 5
+  Push-Chat 'История'
+  Wait-For 'the history lists the conversation' { (Get-ChatText) -match 'первый вопрос' } 5
+  Save-Shot 'chat-history' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  Push-Chat 'первый вопрос'
+  Wait-For 'it opens again' { (Get-ChatText) -match 'second answer' } 5
+
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5
 
