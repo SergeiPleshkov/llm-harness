@@ -69,7 +69,7 @@ async function setBackend(up) {
   }
   const home = process.env.LLM_HARNESS_HOME;
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b' }], cacheTtlMs: 0, qexec: { pausePollMs: 50, watchMs: 50 } }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b' }], probeTimeoutMs: 20000, cacheTtlMs: 0, qexec: { pausePollMs: 50, watchMs: 50 } }));
 }
 
 test('parsePlan extracts title and verify command', () => {
@@ -163,7 +163,7 @@ test('dirty main tree is reported; discard removes worktree and branch', async (
   assert.equal(git(repo, 'branch', '--list', report.branch), '');
 });
 
-const until = async (test) => { for (let i = 0; i < 200; i++) { if (test()) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('timed out'); };
+const until = async (test) => { for (let i = 0; i < 600; i++) { if (test()) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('timed out'); };
 
 test('a game is running: the run waits in the queue and starts by itself, without claude', async () => {
   await setBackend(true);

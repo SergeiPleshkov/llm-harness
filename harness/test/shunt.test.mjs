@@ -42,7 +42,7 @@ after(() => { server.closeAllConnections(); server.close(); fs.rmSync(tmp, { rec
 
 function setBackend(url) {
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b', keyFile }], cacheTtlMs: 0, shunt: { readThresholdKB: 1 },
+    endpoints: [{ name: 't', url, model: 'qwen4-35b-a3b', keyFile }], probeTimeoutMs: 20000, cacheTtlMs: 0, shunt: { readThresholdKB: 1 },
   }));
 }
 const DOWN_URL = 'http://127.0.0.1:9'; // discard port: nothing listens

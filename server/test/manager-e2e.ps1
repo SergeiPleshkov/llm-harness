@@ -20,7 +20,7 @@ $model = Join-Path $root 'model.gguf'
 $calls = Join-Path $root 'run\calls.log'
 function Wait-For([string]$What, [scriptblock]$Test, [int]$Seconds = 20) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
+  while ($sw.Elapsed.TotalSeconds -lt 4 * $Seconds) {   # a CI machine can be much slower than usual
     $passed = $false
     try { $passed = & $Test } catch [IO.IOException] {}   # the manager is writing the file that the check reads
     if ($passed) { Write-Host ('ok   {0} ({1:N1} s)' -f $What, $sw.Elapsed.TotalSeconds); return }

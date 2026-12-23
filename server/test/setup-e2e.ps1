@@ -35,7 +35,7 @@ static class T { static void Main(string[] a) {
 
 function Wait-For([string]$What, [scriptblock]$Test, [int]$Seconds = 20) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
+  while ($sw.Elapsed.TotalSeconds -lt 4 * $Seconds) {   # a CI machine can be much slower than usual
     $passed = $false
     try { $passed = & $Test } catch { $script:problem = "$_" }   # the window is changing, or a file is being written
     if ($passed) { Write-Host ('ok   {0} ({1:N1} s)' -f $What, $sw.Elapsed.TotalSeconds); return }

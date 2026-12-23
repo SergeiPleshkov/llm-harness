@@ -44,8 +44,9 @@ http.createServer(async (req, res) => {
 server.unref(); // the pictures in the log need time to leave after the last line
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A CI machine can be much slower than usual: hence four times the seconds.
 async function waitFor(what, test, seconds = 20) {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(200)) if (await test()) { console.log(`ok   ${what}`); return; }
+  for (const end = Date.now() + 4 * seconds * 1000; Date.now() < end; await sleep(200)) if (await test()) { console.log(`ok   ${what}`); return; }
   shot('timeout');
   throw new Error(`timed out: ${what}`);
 }

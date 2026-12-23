@@ -6,13 +6,14 @@ import path from 'node:path';
 
 const arg = (n) => process.argv[process.argv.indexOf(`--${n}`) + 1];
 const history = {}, log = [];
+const note = (what) => { log.push(what); fs.writeFileSync(path.join(arg('output-directory'), 'calls.json'), JSON.stringify(log)); };
 const EXT = { SaveImage: 'png', SaveVideo: 'mp4', Save3DAdvanced: 'glb' };
 http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; });
   req.on('end', () => {
     const json = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
-    if (req.url === '/interrupt' || req.url === '/queue') { log.push(req.url); fs.writeFileSync(path.join(arg('output-directory'), 'calls.json'), JSON.stringify(log)); return json({}); }
+    if (req.url === '/interrupt' || req.url === '/queue') { note(req.url); return json({}); }
     if (req.url.startsWith('/history/')) return json(history);
     if (req.url !== '/prompt') return json({});
     const graph = JSON.parse(body).prompt, id = `p${Object.keys(history).length + 1}`;
@@ -23,7 +24,8 @@ http.createServer((req, res) => {
       for (const v of Object.values(n.inputs)) if (Array.isArray(v) && !graph[v[0]]) { res.writeHead(400); return res.end('broken link'); }
     }
     if (text.includes('boom')) history[id] = { status: { status_str: 'error', messages: [['execution_error', { node_type: 'KSampler', exception_message: 'out of memory' }]] } };
-    else if (!text.includes('hang')) {
+    else if (text.includes('hang')) note('hang');
+    else {
       const name = `${last.inputs.filename_prefix}_1.${EXT[last.class_type]}`;
       fs.writeFileSync(path.join(arg('output-directory'), name), `made by ${last.class_type}`);
       history[id] = { status: { status_str: 'success' }, outputs: { [node]: last.class_type === 'Save3DAdvanced' ? { result: [name, null] } : { images: [{ filename: name, subfolder: '', type: 'output' }] } } };

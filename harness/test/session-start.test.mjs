@@ -26,10 +26,10 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
-function runHook(name, endpoint) {
+function runHook(name, endpoint, probeTimeoutMs = 20000) {
   const home = path.join(tmp, name);
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [endpoint], probeTimeoutMs: 2000, cacheTtlMs: 0 }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ endpoints: [endpoint], probeTimeoutMs, cacheTtlMs: 0 }));
   return new Promise((resolve) => {
     const c = spawn(process.execPath, [HOOK], { env: { ...process.env, LLM_HARNESS_HOME: home } });
     let out = '';
@@ -51,7 +51,7 @@ test('model up: status plus the delegation policy', async () => {
 
 test('remote model down: says where it lives and to do the work yourself', async () => {
   // TEST-NET-1 address: never answers, like the desktop when it is off
-  const r = await runHook('down', { name: 'pc', url: 'http://192.0.2.1:8080', model: 'qwen4-35b-a3b', keyCommand: `"${process.execPath}" -e "process.stdout.write('k')"` });
+  const r = await runHook('down', { name: 'pc', url: 'http://192.0.2.1:8080', model: 'qwen4-35b-a3b', keyCommand: `"${process.execPath}" -e "process.stdout.write('k')"` }, 1000);
   assert.equal(r.code, 0);
   assert.match(r.context, /desktop PC, reached over Tailscale\) is not reachable right now \((timeout|down)\)/);
   assert.match(r.context, /Do the work yourself/);

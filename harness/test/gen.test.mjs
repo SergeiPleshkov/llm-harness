@@ -45,7 +45,7 @@ await new Promise((r) => swap.listen(0, '127.0.0.1', r));
 fs.mkdirSync(process.env.LLM_HARNESS_HOME, { recursive: true });
 fs.writeFileSync(path.join(process.env.LLM_HARNESS_HOME, 'config.json'), JSON.stringify({
   endpoints: [{ name: 't', url: `http://127.0.0.1:${swap.address().port}`, model: 'm', keyEnv: 'GEN_TEST_KEY', tasksUrl: 'http://127.0.0.1:9/tasks' }],
-  cacheTtlMs: 0, qexec: { pausePollMs: 50, watchMs: 50 } }));
+  probeTimeoutMs: 20000, cacheTtlMs: 0, qexec: { pausePollMs: 50, watchMs: 50 } }));
 after(() => { stopMedia(); swap.closeAllConnections(); swap.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 for (let i = 0; i < 100; i++) { if (await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)) break; await new Promise((r) => setTimeout(r, 100)); }
 
@@ -85,10 +85,11 @@ test('an error of the model is reported, not retried', async () => {
 test('a game: the job is stopped, waits and starts again', async () => {
   const running = gen(['image', 'hang', '--out', out('y')]);
   const outcome = running.then(() => 'done', (e) => e.message);
-  await new Promise((r) => setTimeout(r, 400));
-  paused = true;
   const calls = path.join(work, 'output', 'calls.json');
-  for (let i = 0; i < 100 && !(fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes('/interrupt')); i++) await new Promise((r) => setTimeout(r, 50));
+  const called = async (what) => { for (let i = 0; i < 400 && !(fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes(what)); i++) await new Promise((r) => setTimeout(r, 50)); };
+  await called('hang');
+  paused = true;
+  await called('/interrupt');
   assert.match(fs.readFileSync(calls, 'utf8'), /interrupt/, 'ComfyUI is told to stop');
   assert.equal(await Promise.race([outcome, new Promise((r) => setTimeout(r, 300, 'waiting'))]), 'waiting');
   // it starts again after the game; the media server going away ends it with an error

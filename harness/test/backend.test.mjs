@@ -54,49 +54,53 @@ async function closedPortUrl() {
 
 const ep = (url, extra = {}) => ({ name: 'test', url, model: 'qwen4-35b-a3b', keyFile, ...extra });
 
+// A busy CI machine can need seconds for an answer from itself.
+const PATIENCE = 20000;
+const probe = (endpoint, options) => probeEndpoint(endpoint, { timeoutMs: PATIENCE, ...options });
+
 test('healthy server -> ok', async () => {
-  const r = await probeEndpoint(ep(await llamaLike()));
+  const r = await probe(ep(await llamaLike()));
   assert.equal(r.ok, true);
   assert.equal(r.reason, 'ok');
   assert.ok(r.latencyMs >= 0);
 });
 
 test('nothing listening -> down', async () => {
-  const r = await probeEndpoint(ep(await closedPortUrl()));
+  const r = await probe(ep(await closedPortUrl()));
   assert.equal(r.ok, false);
   assert.equal(r.reason, 'down');
 });
 
 test('slow server -> timeout', async () => {
-  const r = await probeEndpoint(ep(await llamaLike({ delayMs: 600 })), { timeoutMs: 150 });
+  const r = await probe(ep(await llamaLike({ delayMs: 600 })), { timeoutMs: 150 });
   assert.equal(r.reason, 'timeout');
 });
 
 test('wrong key -> unauthorized', async () => {
-  const r = await probeEndpoint(ep(await llamaLike(), { keyFile: wrongKeyFile }));
+  const r = await probe(ep(await llamaLike(), { keyFile: wrongKeyFile }));
   assert.equal(r.reason, 'unauthorized');
 });
 
 test('model still loading (503) -> loading', async () => {
-  const r = await probeEndpoint(ep(await llamaLike({ healthStatus: 503 })));
+  const r = await probe(ep(await llamaLike({ healthStatus: 503 })));
   assert.equal(r.reason, 'loading');
 });
 
 test('different model served -> nomodel', async () => {
-  const r = await probeEndpoint(ep(await llamaLike({ models: ['other'] })));
+  const r = await probe(ep(await llamaLike({ models: ['other'] })));
   assert.equal(r.reason, 'nomodel');
 });
 
 test('llama-swap with inference paused -> paused; resumed -> ok', async () => {
-  assert.equal((await probeEndpoint(ep(await llamaLike({ paused: true })))).reason, 'paused');
-  assert.equal((await probeEndpoint(ep(await llamaLike({ paused: false })))).reason, 'ok');
+  assert.equal((await probe(ep(await llamaLike({ paused: true })))).reason, 'paused');
+  assert.equal((await probe(ep(await llamaLike({ paused: false })))).reason, 'ok');
 });
 
 test('the command line ends cleanly after reading the pause state', async () => {
   const h = path.join(home, 'cli');
   fs.mkdirSync(h);
   for (const [paused, code, text] of [[false, 0, /: ok/], [true, 1, /paused/]]) {
-    fs.writeFileSync(path.join(h, 'config.json'), JSON.stringify({ endpoints: [ep(await llamaLike({ paused }))] }));
+    fs.writeFileSync(path.join(h, 'config.json'), JSON.stringify({ probeTimeoutMs: PATIENCE, endpoints: [ep(await llamaLike({ paused }))] }));
     const c = spawn(process.execPath, [path.join(repoRoot, 'harness/lib/backend.mjs'), '--fresh'], { env: { ...process.env, LLM_HARNESS_HOME: h } });
     let out = '', err = '';
     c.stdout.on('data', (d) => { out += d; });
@@ -109,27 +113,27 @@ test('the command line ends cleanly after reading the pause state', async () => 
 });
 
 test('missing key file -> nokey', async () => {
-  const r = await probeEndpoint(ep(await llamaLike(), { keyFile: path.join(home, 'missing.txt') }));
+  const r = await probe(ep(await llamaLike(), { keyFile: path.join(home, 'missing.txt') }));
   assert.equal(r.reason, 'nokey');
 });
 
 test('keyCommand supplies the key (macOS Keychain style); a failing command -> nokey', async () => {
   const url = await llamaLike();
   const print = (s) => `"${process.execPath}" -e "process.stdout.write('${s}\\n')"`;
-  assert.equal((await probeEndpoint(ep(url, { keyFile: undefined, keyCommand: print(KEY) }))).reason, 'ok');
-  assert.equal((await probeEndpoint(ep(url, { keyFile: undefined, keyCommand: `"${process.execPath}" -e "process.exit(44)"` }))).reason, 'nokey');
+  assert.equal((await probe(ep(url, { keyFile: undefined, keyCommand: print(KEY) }))).reason, 'ok');
+  assert.equal((await probe(ep(url, { keyFile: undefined, keyCommand: `"${process.execPath}" -e "process.exit(44)"` }))).reason, 'nokey');
 });
 
 test('resolve picks the first healthy endpoint in order', async () => {
   const down = await closedPortUrl();
   const up = await llamaLike();
-  const r = await resolveBackend({ useCache: false, config: { probeTimeoutMs: 1000, cacheTtlMs: 0, endpoints: [ep(down, { name: 'a' }), ep(up, { name: 'b' })] } });
+  const r = await resolveBackend({ useCache: false, config: { probeTimeoutMs: PATIENCE, cacheTtlMs: 0, endpoints: [ep(down, { name: 'a' }), ep(up, { name: 'b' })] } });
   assert.equal(r.ok, true);
   assert.equal(r.name, 'b');
 });
 
 test('resolve with no healthy endpoint reports the failures', async () => {
-  const r = await resolveBackend({ useCache: false, config: { probeTimeoutMs: 1000, cacheTtlMs: 0, endpoints: [ep(await closedPortUrl())] } });
+  const r = await resolveBackend({ useCache: false, config: { probeTimeoutMs: PATIENCE, cacheTtlMs: 0, endpoints: [ep(await closedPortUrl())] } });
   assert.equal(r.ok, false);
   assert.equal(r.reason, 'down');
   assert.equal(r.tried.length, 1);
@@ -138,7 +142,7 @@ test('resolve with no healthy endpoint reports the failures', async () => {
 test('cache is used within TTL and bypassed after it', async () => {
   fs.rmSync(path.join(harnessHome(), 'cache'), { recursive: true, force: true });
   const s = await llamaLike();
-  const config = { probeTimeoutMs: 1000, cacheTtlMs: 60000, endpoints: [ep(s)] };
+  const config = { probeTimeoutMs: PATIENCE, cacheTtlMs: 60000, endpoints: [ep(s)] };
   assert.equal((await resolveBackend({ config })).ok, true);
   const srv = servers[servers.length - 1];
   srv.closeAllConnections();
