@@ -196,6 +196,7 @@ try {
   function Push-ChatButton([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
   $second = Start-Manager ''
   Wait-For 'the window opens after the restart' { $second.HasExited -and (Get-Process -Id $manager.Id).MainWindowTitle -eq 'LLM Manager' } 10
+  Wait-For 'its elements can be read' { (Get-WindowText) -match 'Чат' } 5   # they appear a moment after the window
   Push-Button 'Чат'
   Wait-For 'a new chat is empty' { (Get-ChatText) -match 'Спросите' } 5
   Push-ChatButton 'История'
