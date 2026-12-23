@@ -6,6 +6,8 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+- The text cursor in the empty chat field no longer stands on top of the word "Сообщение".
+
 ## 1.6.0 - 2026-12-23
 
 - One chat history for all computers: the server keeps every conversation with its pictures, a client has a copy that can be

@@ -307,6 +307,7 @@ export component ChatWindow inherits Window {
                         content-width: self.visible-width;
                         content-height: max(self.visible-height, input.preferred-height);
                         input := TextInput {
+                            x: 0px; // without it the narrower field is centred, 5 px right of the placeholder
                             width: field.content-width - 10px;
                             height: field.content-height;
                             single-line: false;
@@ -339,7 +340,7 @@ export component ChatWindow inherits Window {
                         }
                     }
                 }
-                if input.text == "": Text { x: 12px; y: 12px; text: "Сообщение"; color: #64748B; accessible-role: none; }
+                if input.text == "": Text { x: 14px; y: 12px; text: "Сообщение"; color: #64748B; accessible-role: none; }
             }
             VerticalLayout {
                 alignment: end;
