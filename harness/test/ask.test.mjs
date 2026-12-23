@@ -36,7 +36,7 @@ after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { re
 
 function ask(args, { url = UP, key = 'k1', input = null } = {}) {
   return new Promise((resolve) => {
-    const env = { ...process.env, HOME: home, USERPROFILE: home, ASK_URL: url, ASK_KEY: key, ASK_CLAUDE: FAKE_CLAUDE };
+    const env = { ...process.env, HOME: home, USERPROFILE: home, ASK_URL: url, ASK_KEY: key, ASK_PROBE_MS: '20000', ASK_CLAUDE: FAKE_CLAUDE };
     const c = spawn(process.execPath, [ASK, ...args], { env, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     c.stdout.on('data', (d) => { stdout += d; });

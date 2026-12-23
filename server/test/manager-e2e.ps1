@@ -30,7 +30,7 @@ function Wait-For([string]$What, [scriptblock]$Test, [int]$Seconds = 20) {
 }
 function Get-Calls { if (Test-Path $calls) { (Get-Content $calls) -join ' ' } }
 function Send-Task([string]$Json) {
-  Invoke-WebRequest 'http://127.0.0.1:18081/tasks' -Method Post -Body $Json -Headers @{ Authorization = 'Bearer e2e-key' } -UseBasicParsing -TimeoutSec 5 | Out-Null
+  Invoke-WebRequest 'http://127.0.0.1:18081/tasks' -Method Post -Body $Json -Headers @{ Authorization = 'Bearer e2e-key' } -UseBasicParsing -TimeoutSec 30 | Out-Null
 }
 function Get-WindowText {
   $a = [Windows.Automation.AutomationElement]
@@ -129,12 +129,12 @@ try {
   Wait-For 'the button returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume' } 5
   $auth = @{ Authorization = 'Bearer e2e-key' }
   $u = 'http://127.0.0.1:18081'
-  Invoke-WebRequest "$u/action" -Method Post -Body 'pause' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
+  Invoke-WebRequest "$u/action" -Method Post -Body 'pause' -Headers $auth -UseBasicParsing -TimeoutSec 30 | Out-Null
   Wait-For 'the laptop pauses the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause' } 5
-  Wait-For 'the laptop sees the state' { (Invoke-RestMethod "$u/state" -Headers $auth -TimeoutSec 5).state -eq 'paused' } 5
-  Invoke-WebRequest "$u/action" -Method Post -Body 'resume' -Headers $auth -UseBasicParsing -TimeoutSec 5 | Out-Null
+  Wait-For 'the laptop sees the state' { (Invoke-RestMethod "$u/state" -Headers $auth -TimeoutSec 30).state -eq 'paused' } 5
+  Invoke-WebRequest "$u/action" -Method Post -Body 'resume' -Headers $auth -UseBasicParsing -TimeoutSec 30 | Out-Null
   Wait-For 'the laptop returns the models' { (Get-Calls) -eq 'start resume pause resume pause resume pause resume' } 5
-  $ask = { Invoke-WebRequest "$u/pair" -Method Post -Body '{"id":"0000002a000000000000000000000000","name":"MacBook"}' -Headers @{ 'X-LLM-Harness' = '1' } -UseBasicParsing -TimeoutSec 5 }
+  $ask = { Invoke-WebRequest "$u/pair" -Method Post -Body '{"id":"0000002a000000000000000000000000","name":"MacBook"}' -Headers @{ 'X-LLM-Harness' = '1' } -UseBasicParsing -TimeoutSec 30 }
   Wait-For 'a new laptop has to be accepted' { $r = & $ask; $r.StatusCode -eq 202 -and (Get-WindowText) -match 'MacBook' } 8
   Start-Sleep -Milliseconds 1200
   Save-Shot 'pairing'

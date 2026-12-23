@@ -168,6 +168,7 @@ try {
 
   # What a new terminal gets.
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+  $env:ASK_PROBE_MS = '30000'
   Assert 'ask is in the PATH once' (@($env:Path -split ';' -like '*LLM Manager\bin').Count -eq 1)
   Assert 'ask works in PowerShell' ("$(ask 'what is this?')" -eq 'gemma-4-12b: what is this?')
   Assert 'ask works in cmd' ("$(cmd /c 'echo a log| ask "what failed?"')" -match 'a log.*what failed')

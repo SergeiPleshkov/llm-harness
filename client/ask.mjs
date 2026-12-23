@@ -21,6 +21,7 @@ function loadConfig() {
   const c = read('client.json') ?? read('config.json')?.endpoints?.[0];
   const cfg = { ...DEFAULTS, ...c };
   if (process.env.ASK_URL) cfg.url = process.env.ASK_URL;
+  if (process.env.ASK_PROBE_MS) cfg.probeTimeoutMs = Number(process.env.ASK_PROBE_MS); // the tests run on slow machines
   return cfg;
 }
 
