@@ -348,6 +348,12 @@ impl Ui {
         if let Some((position, size)) = self.chat_place {
             window.window().set_position(position);
             window.window().set_size(size);
+        } else {
+            // The preferred size in chat.slint, to the left of the main window.
+            #[cfg(windows)]
+            if let Some((x, y)) = win::first_place(560.0 + 416.0, 680.0) {
+                window.window().set_position(slint::PhysicalPosition::new(x, y));
+            }
         }
         #[cfg(not(windows))]
         if let Some(size) = laptop::last_size(laptop::CHAT) {
