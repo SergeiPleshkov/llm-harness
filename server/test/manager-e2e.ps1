@@ -164,6 +164,15 @@ try {
   Send-Question 'первый вопрос'
   Wait-For 'the model answers' { $t = Get-ChatText; $t -match 'answer' -and $t -match 'Копировать ответ' } 10
   Save-Shot 'chat' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  function Push-Chat([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+  Send-Question 'поищи'
+  Wait-For 'the model searches the web and answers' { (Get-ChatText) -match 'found it' -and (Get-Calls) -match 'chat search chat$' } 10
+  Push-Chat 'Интернет: включён'
+  Wait-For 'the web can be switched off' { (Get-ChatText) -match 'Интернет: выключен' } 5
+  Push-Chat 'Размышления: включены'
+  Wait-For 'thinking can be switched off' { (Get-ChatText) -match 'Размышления: выключены' } 5
+  Send-Question 'ещё'
+  Wait-For 'without the web the model answers at once' { $t = Get-ChatText; $t -match 'Копировать ответ' -and (Get-Calls) -match 'chat search chat chat$' } 10
   $before = Get-Calls
   $player = Start-Process $game '-n 600 127.0.0.1' -PassThru -WindowStyle Hidden
   Wait-For 'a game pauses the models again' { (Get-Calls) -eq "$before pause" } 5
@@ -193,7 +202,6 @@ try {
     if ($chats.Count -ne $Count -or -not $chats[0].pictures) { throw "clients see other conversations: $($chats | ConvertTo-Json -Compress)" }
     Write-Host 'ok   clients see the conversation and its picture'
   }
-  function Push-Chat([string]$Name) { (Get-Chat).FindFirst('Descendants', (& $names $Name)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
   Push-Chat 'Новый разговор'
   Wait-For 'a new conversation is empty' { (Get-ChatText) -notmatch 'answer' } 5
   Push-Chat 'История'

@@ -27,9 +27,11 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
 - **Chat in LLM Manager**: the button "Чат" opens a window to talk to the local model, on the desktop and on clients. Enter
   sends, Shift+Enter makes a new line. During a game a question waits for its end. Pictures can
   be pasted or dropped into the window. All computers have the same conversations: the
-  desktop keeps them in `~/.llm-harness/chats`, clients have a copy there; "История" opens and deletes them.
-- **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
-  no key) and `web_fetch` (refuses local and private addresses).
+  desktop keeps them in `~/.llm-harness/chats`, clients have a copy there; "История" opens and deletes them. The model
+  searches the web and reads pages when an answer needs facts, and links its sources. Two switches under the field:
+  "Размышления" (without them answers come about three times faster and are less careful) and "Интернет".
+- **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (Exa,
+  or Parallel and DuckDuckGo while that one refuses; no key) and `web_fetch` (refuses local and private addresses).
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
   is shown by the CLI); Continue gets a direct Qwen chat and Agent mode (set tool policies to "Automatic" for
   unattended work).
@@ -95,10 +97,10 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `server/manager-core.ps1` | the llama-server command line for `llmctl.ps1`; `manager/src/core.rs` has the same rules |
 | `server/test/` | manager tests: `core.ps1` runs anywhere, `manager-e2e.ps1` and `setup-e2e.ps1` (the first start) need a disposable Windows machine (CI) and the program |
 | `server/catalog.json` | what LLM Manager downloads on a new server: addresses, sizes, SHA-256 |
-| `server/server.json` | model files, context, slots, KV type, MTP, MCP: edit for your machine |
+| `server/server.json` | model files, context, slots, KV type, MTP, MCP, sampling for code and for the chat: edit for your machine |
 | `server/install-shortcuts.ps1` | deploys everything to `C:\llm`, downloads LLM Manager from the latest release, creates the desktop and logon shortcuts, sets up `tailscale serve` |
 | `server/media/` | ComfyUI behind llama-swap: `media-server.mjs` holds a request open until the file is ready, `workflows.mjs` has the graphs |
-| `server/mcp/web.mjs` | MCP server for the web chat: `web_search`, `web_fetch` |
+| `server/mcp/web.mjs` | MCP server for both chats: `web_search`, `web_fetch` |
 | `server/bench.ps1` | decode, prefill, tool-call and vision checks |
 | `harness/hooks/` | SessionStart (status + delegation policy), PreToolUse(Read) (big files -> shunt) |
 | `harness/qexec/`, `harness/shunt/`, `harness/gen/` | the delegation tools and the picture, video and 3D generator; `harness/skills/` tells Claude how to use them |
@@ -271,6 +273,18 @@ node client/install-continue.mjs                             # optional: Continu
 - **`ask` on a Mac** is a copy that updates of LLM Manager do not touch: run `sh client/install-mac.sh http://<desktop-tailscale-ip>:8080` when `client/ask.mjs`
   changed. On a Windows client it is updated with LLM Manager.
 
+### One model, two sets of settings
+
+`server.json` has them in the profile of the model, and llama-swap applies them by the name in the request, without loading
+the model again:
+
+- `sampling`: for everything that sends no values of its own, that is Qwen Code. The values are those of the [eval](eval/README.md).
+- `chat`: for the model name `chat`, which the chat of LLM Manager uses, together with the adapter in `lora`.
+
+A server that was set up before 1.7.0 keeps its `server.json`: copy `sampling`, `lora` and `chat` from
+[server/server.json](server/server.json) into its profile, download the adapter (its address is in
+[server/catalog.json](server/catalog.json)) and restart LLM Manager. Without them the chat works with the settings for code.
+
 ## Using it
 
 - **Just work in Claude Code.** With `● Qwen` in the status line Claude follows the delegation policy: it says in one
@@ -337,7 +351,14 @@ node client/install-continue.mjs                             # optional: Continu
   Tailscale address get 403. Behind llama-swap it therefore runs with `*`, and llama-swap limits the browser origins.
 - An NVIDIA driver profile does not tell a game from other programs: Chrome, Explorer and Discord have one too.
 - `taskkill` without `/f` does nothing to a windowless llama-server, so unloading would take 10 s instead of 1.
-- DuckDuckGo may answer with a bot check after many searches in a row; `web_search` reports it and works again later.
+- Qwen4 35B slips Chinese, Korean or English words into Russian text, and neither sampling nor the prompt stops it. A
+  [small LoRA for the last layer](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) helps: 5 of 30 answers
+  had such letters instead of 12 of 20, and 9 of 30 without thinking. A stronger adapter makes it worse. llama-server
+  loads it switched off (`--lora-init-without-apply`), and only the model name `chat` turns it on, so code is written by
+  the unchanged model.
+- DuckDuckGo answers with a bot check after two or three searches in a row, and Bing's feed gives a program results that have
+  nothing to do with the question. The search services for agents, Exa and Parallel, work without a key and return the text
+  that answers it. Your searches go to them, not the conversation.
 
 ## Credits
 

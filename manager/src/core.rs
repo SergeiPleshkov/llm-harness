@@ -58,6 +58,9 @@ pub fn server_files(cfg: &Value) -> Vec<(&'static str, String)> {
     if is_set(&cfg["mtp"]["enabled"]) {
         files.push(("mtp.model", text(&cfg["mtp"]["model"])));
     }
+    if is_set(&cfg["lora"]) {
+        files.push(("lora", text(&cfg["lora"])));
+    }
     files
 }
 
@@ -93,6 +96,16 @@ pub fn server_args(cfg: &Value, host: &str, port: &str, mcp_config: Option<&str>
     let mtp = &cfg["mtp"];
     if is_set(&mtp["enabled"]) {
         add(&["--spec-type", "draft-mtp", "--spec-draft-model", &text(&mtp["model"]), "--spec-draft-n-max", &text(&mtp["nMax"])]);
+    }
+    // Loaded but off: only the requests that ask for it get it, see `chat` in swap_config.
+    if is_set(&cfg["lora"]) {
+        add(&["--lora", &get("lora"), "--lora-init-without-apply"]);
+    }
+    // For the programs that send no values of their own: Qwen Code.
+    for (key, option) in [("temperature", "--temp"), ("top_p", "--top-p"), ("top_k", "--top-k"), ("min_p", "--min-p")] {
+        if !cfg["sampling"][key].is_null() {
+            add(&[option, &text(&cfg["sampling"][key])]);
+        }
     }
     if let Some(path) = mcp_config {
         add(&["--mcp-servers-config", path]);
@@ -143,7 +156,15 @@ pub fn swap_config(cfg: &Value, root: &Path, mcp_config: Option<&str>) -> Value 
     let mut command = vec![text(&cfg["bin"])];
     command.extend(server_args(&behind_swap, "127.0.0.1", "${PORT}", mcp_config));
     let mut models = Map::new();
-    let heavy = json!({ "cmd": join_command_line(&command), "cmdStop": stop, "aliases": [cfg["alias"]], "ttl": ttl });
+    let mut heavy = json!({ "cmd": join_command_line(&command), "cmdStop": stop, "aliases": [cfg["alias"]], "ttl": ttl });
+    // The same model under the name "chat", with the settings for conversations. llama-swap makes the alias itself.
+    let mut chat = cfg["chat"].clone();
+    if is_set(&cfg["lora"]) {
+        chat["lora"] = json!([{ "id": 0, "scale": 1.0 }]);
+    }
+    if chat.is_object() {
+        heavy["filters"] = json!({ "setParamsByID": { "chat": chat } });
+    }
     models.insert("heavy".into(), heavy);
 
     // Pictures, videos and 3D: ComfyUI behind media-server.mjs. llama-swap runs one model at a time, so it takes the GPU
@@ -491,7 +512,8 @@ mod tests {
             r"--alias qwen4-35b-a3b --host 127.0.0.1,100.64.0.1 --port 8080 -ngl all -fa on -ctk q8_0 -ctv q8_0 --jinja --api-key-file C:\llm\secrets\api-key.txt --metrics ",
             "-np 1 --kv-unified-per-slot 262144 -ot per_layer_token_embd=CPU --reasoning-budget 24576 ",
             "--reasoning-budget-message \"I have thought long enough and must answer now with what I have.\" --cache-ram 4096 ",
-            r"--spec-type draft-mtp --spec-draft-model C:\llm\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf --spec-draft-n-max 2 --mcp-servers-config C:\llm\run\mcp.json",
+            r"--spec-type draft-mtp --spec-draft-model C:\llm\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf --spec-draft-n-max 2 ",
+            r"--lora C:\llm\models\qwen4\qwen4-35b-a3b-multilingual-fix.gguf --lora-init-without-apply --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0 --mcp-servers-config C:\llm\run\mcp.json",
         ));
     }
 
@@ -506,6 +528,8 @@ mod tests {
         assert!(cmd.starts_with(r"C:\llm\bin\b13001\llama-server.exe -m ") && cmd.contains(" --host 127.0.0.1 --port ${PORT} "));
         assert!(cmd.ends_with(" --cors-origins *"), "the laptop must not be refused for its Host header");
         assert_eq!(heavy["aliases"], json!(["qwen4-35b-a3b"]));
+        let chat = &heavy["filters"]["setParamsByID"]["chat"];
+        assert_eq!((&chat["lora"], &chat["temperature"]), (&json!([{ "id": 0, "scale": 1.0 }]), &json!(0.6)));
         assert_eq!((&heavy["ttl"], &heavy["cmdStop"]), (&json!(300), &json!("taskkill /f /t /pid ${PID}")));
         assert_eq!(swap["security"]["cors"]["allowedOrigins"], json!(["http://tauri.localhost"]));
         assert_eq!(swap["performance"]["disabled"], true);

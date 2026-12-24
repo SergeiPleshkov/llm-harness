@@ -1,6 +1,7 @@
 //! A conversation with the local model, saved with every question and answer (history.rs). While a game runs nothing is
 //! sent: the question waits and goes out by itself after the game.
 
+use crate::answer::{self, Settings};
 use crate::core;
 use crate::history::{Entry, History};
 use crate::picture::Picture;
@@ -8,21 +9,16 @@ use crate::watcher::State;
 use crate::{ChatRow, RowKind};
 use serde_json::{Value, json};
 use slint::{Model, StyledText, VecModel};
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How often a growing answer is shown.
-const FLUSH: Duration = Duration::from_millis(80);
 /// How long after a broken answer a pause of the models can still be its reason: a client asks for the state every 2 s.
 const LATE_PAUSE: Duration = Duration::from_secs(20);
 /// In one question; they fit in a row of the smallest window.
 const PICTURES: usize = 5;
-/// The window shows Markdown without these.
-const SYSTEM: &str = "Answer in the language of the question. Format with simple Markdown: no HTML, no LaTeX, no images.";
 
 /// Where the model is.
 #[derive(Clone)]
@@ -32,10 +28,10 @@ pub enum Source {
     Client,
 }
 
-struct Target {
-    url: String,
-    model: String,
-    key: Result<String, String>,
+pub struct Target {
+    pub url: String,
+    pub model: String,
+    pub key: Result<String, String>,
 }
 
 impl Source {
@@ -49,7 +45,7 @@ impl Source {
     }
 
     /// Reading the key may run a program.
-    fn target(&self) -> Result<Target, String> {
+    pub fn target(&self) -> Result<Target, String> {
         match self {
             Self::Server(root) => {
                 let cfg = core::read_config(root)?;
@@ -77,7 +73,8 @@ fn allowed(state: State) -> bool {
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    Thinking,
+    /// What the model does before it answers: "Думает…". What it wrote before that is not the answer.
+    Doing(String),
     Text(String),
     Done,
     /// The connection broke or the server refused; a game may be the reason.
@@ -89,7 +86,7 @@ enum Phase {
     Idle,
     /// For the end of a game or of a pause.
     Waiting,
-    Running { stop: Arc<AtomicBool>, thinking: bool },
+    Running { stop: Arc<AtomicBool>, doing: String },
     Failed { text: String, broken: bool, at: Instant },
 }
 
@@ -115,6 +112,8 @@ impl Message {
 
 pub struct Chat {
     pub source: Option<Source>,
+    /// For the next question.
+    pub settings: Settings,
     history: History,
     /// The file of this conversation, None before its first question.
     file: Option<u64>,
@@ -137,6 +136,7 @@ impl Chat {
     pub fn new(history: History) -> Self {
         let mut chat = Self {
             source: None,
+            settings: Settings::load(),
             history,
             file: None,
             seen: None,
@@ -312,25 +312,28 @@ impl Chat {
             return self.show();
         }
         let stop = Arc::new(AtomicBool::new(false));
-        self.phase = Phase::Running { stop: stop.clone(), thinking: false };
+        self.phase = Phase::Running { stop: stop.clone(), doing: String::new() };
         self.show();
         let id = self.id;
-        let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
-        messages.extend(self.messages.iter().map(Message::for_model));
+        let settings = self.settings;
+        let messages = self.messages.iter().map(Message::for_model).collect();
         std::thread::spawn(move || {
             let send = |event| crate::with_ui(move |ui| ui.chat_event(id, event));
-            let last = request(&source, messages, &stop, &send);
+            let last = answer::request(&source, messages, settings, &stop, &send);
             send(last);
         });
     }
 
     pub fn event(&mut self, id: u64, event: Event) {
-        let Phase::Running { thinking, .. } = &mut self.phase else { return };
+        let Phase::Running { doing, .. } = &mut self.phase else { return };
         if id != self.id {
             return;
         }
         match event {
-            Event::Thinking => *thinking = true,
+            Event::Doing(what) => {
+                *doing = what;
+                self.messages.pop_if(|m| !m.mine);
+            }
             Event::Text(text) => match self.messages.last_mut().filter(|m| !m.mine) {
                 Some(answer) => answer.text += &text,
                 None => self.messages.push(Message { mine: false, text, pictures: Vec::new() }),
@@ -373,8 +376,12 @@ impl Chat {
                 State::Paused => "Модели на паузе. Отвечу, когда вы их вернёте.",
                 _ => "Идёт игра. Отвечу через пару минут после неё.",
             })),
-            Phase::Running { thinking, .. } if self.messages.last().is_some_and(|m| m.mine) => {
-                rows.push(row(RowKind::Wait, if *thinking { "Думает…" } else if self.state == State::Ready { "Отправлено…" } else { "Загружаю модель, это до 15 секунд…" }));
+            Phase::Running { doing, .. } if self.messages.last().is_some_and(|m| m.mine) => {
+                rows.push(row(RowKind::Wait, match doing.as_str() {
+                    "" if self.state == State::Ready => "Отправлено…",
+                    "" => "Загружаю модель, это до 15 секунд…",
+                    doing => doing,
+                }));
             }
             Phase::Failed { text, .. } => rows.push(row(RowKind::Error, text)),
             _ => {}
@@ -391,75 +398,6 @@ impl Chat {
             }
         }
     }
-}
-
-// --- the request ----------------------------------------------------------------------------------------------------
-
-fn request(source: &Source, messages: Vec<Value>, stop: &AtomicBool, send: &impl Fn(Event)) -> Event {
-    let (target, key) = match source.target().and_then(|t| t.key.clone().map(|key| (t, key))) {
-        Ok(found) => found,
-        Err(e) => return Event::Failed(e),
-    };
-    let body = json!({ "model": target.model, "messages": messages, "stream": true });
-    let config = ureq::Agent::config_builder().proxy(None).http_status_as_error(false);
-    // The first answer may wait for the model to load.
-    let config = config.timeout_connect(Some(Duration::from_secs(8))).timeout_recv_response(Some(Duration::from_secs(300)));
-    let agent: ureq::Agent = config.build().into();
-    let url = format!("{}/v1/chat/completions", target.url);
-    let mut answer = match agent.post(&url).header("Authorization", &format!("Bearer {key}")).content_type("application/json").send(body.to_string()) {
-        Ok(answer) => answer,
-        Err(_) => return Event::Broken("Модель не отвечает. Проверьте, что ПК включён.".into()),
-    };
-    match answer.status().as_u16() {
-        200 => read(BufReader::new(answer.body_mut().as_reader()), stop, send),
-        401 | 403 => Event::Failed("Ключ не подошёл. Подключите этот компьютер заново в окне LLM Manager.".into()),
-        status => {
-            let text = answer.body_mut().read_to_string().unwrap_or_default();
-            if text.contains("exceed_context") || text.contains("context size") {
-                return Event::Failed("Разговор стал слишком длинным. Начните новый.".into());
-            }
-            if text.contains("image input is not supported") {
-                return Event::Failed("Эта модель не видит картинок. Начните новый разговор без них.".into());
-            }
-            Event::Broken(format!("Модель не ответила (код {status})."))
-        }
-    }
-}
-
-/// The stream of the answer, until its last event.
-fn read(stream: impl BufRead, stop: &AtomicBool, send: &impl Fn(Event)) -> Event {
-    let (mut text, mut thinking, mut ended) = (String::new(), false, false);
-    let mut shown: Option<Instant> = None;
-    for line in stream.lines() {
-        if stop.load(Ordering::Relaxed) {
-            return Event::Done; // closes the connection, and the server stops too
-        }
-        let Ok(line) = line else { break };
-        let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
-        if data == "[DONE]" {
-            ended = true;
-            break;
-        }
-        let Ok(data) = serde_json::from_str::<Value>(data) else { continue };
-        if data["error"].is_object() {
-            break;
-        }
-        let choice = &data["choices"][0];
-        if !thinking && choice["delta"]["reasoning_content"].as_str().is_some_and(|t| !t.is_empty()) {
-            thinking = true;
-            send(Event::Thinking);
-        }
-        text += choice["delta"]["content"].as_str().unwrap_or_default();
-        ended |= choice["finish_reason"].is_string();
-        if !text.is_empty() && shown.is_none_or(|at| at.elapsed() >= FLUSH) {
-            send(Event::Text(std::mem::take(&mut text)));
-            shown = Some(Instant::now());
-        }
-    }
-    if !text.is_empty() {
-        send(Event::Text(text));
-    }
-    if ended { Event::Done } else { Event::Broken("Ответ оборвался.".into()) }
 }
 
 // --- Markdown -------------------------------------------------------------------------------------------------------
@@ -589,7 +527,6 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::picture::tests::sample;
-    use std::cell::RefCell;
 
     #[test]
     fn splits_an_answer_into_rows() {
@@ -612,22 +549,6 @@ mod tests {
         for text in ["**жирный** и `Vec<T>` и *курсив*", "a < b и Vec<T>", "- раз\n  - два\n- [ ] три", "1. Раз\n\n   ещё", "[ссылка](https://a.b) ![x](y)", "2 * 3 * 4, $x$ и ~~нет~~"] {
             assert!(StyledText::from_markdown(&escape(text)).is_ok(), "{text}: {:?}", StyledText::from_markdown(&escape(text)).err());
         }
-    }
-
-    fn events(stream: &str) -> (Vec<Event>, Event) {
-        let seen = RefCell::new(Vec::new());
-        let last = read(stream.as_bytes(), &AtomicBool::new(false), &|e| seen.borrow_mut().push(e));
-        (seen.into_inner(), last)
-    }
-
-    #[test]
-    fn reads_the_stream_of_an_answer() {
-        let line = |delta: &str| format!("data: {{\"choices\":[{{\"delta\":{delta}}}]}}\n\n");
-        let whole = format!("{}{}{}data: [DONE]\n\n", line(r#"{"reasoning_content":"hm"}"#), line(r#"{"content":"При"}"#), line(r#"{"content":"вет"}"#));
-        assert_eq!(events(&whole), (vec![Event::Thinking, Event::Text("При".into()), Event::Text("вет".into())], Event::Done));
-        let (seen, last) = events(&line(r#"{"content":"обор"}"#));
-        assert_eq!(seen, [Event::Text("обор".into())]);
-        assert!(matches!(last, Event::Broken(_)));
     }
 
     #[test]

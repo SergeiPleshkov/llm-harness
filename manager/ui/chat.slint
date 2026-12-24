@@ -23,6 +23,25 @@ component Link inherits Rectangle {
     label := Text { text: root.text; color: touch.has-hover ? #B7D4F5 : #7FB3F0; font-size: 12px; accessible-role: none; }
 }
 
+// A setting under the field for the question; a click changes it.
+component Setting inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <bool> on;
+    callback clicked();
+    width: label.preferred-width + 22px;
+    height: 26px;
+    border-radius: 13px;
+    border-width: 1px;
+    border-color: root.on ? #2F5E94 : #26364D;
+    background: root.on ? (touch.has-hover ? #1B3D6B : #16325A) : (touch.has-hover ? #18253A : #121C2D);
+    accessible-role: button;
+    accessible-label: label.text;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    label := Text { text: root.name + ": " + root.value; color: root.on ? #CFE1F7 : #91A8C4; font-size: 12px; accessible-role: none; }
+}
+
 component Item inherits VerticalLayout {
     in property <ChatRow> item;
     in property <string> code-font;
@@ -130,6 +149,10 @@ export component ChatWindow inherits Window {
     in property <string> code-font: "Consolas";
     in-out property <string> draft <=> input.text;
     in property <[image]> pictures;         // of the question that is being written
+    in property <bool> thinking;
+    in property <bool> web;
+    callback change-thinking();
+    callback change-web();
     callback paste-pictures() -> bool;      // false: there is text to paste
     callback remove-picture(int);
     callback send(string);
@@ -367,6 +390,13 @@ export component ChatWindow inherits Window {
                     }
                 }
             }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Setting { name: "Размышления"; value: root.thinking ? "включены" : "выключены"; on: root.thinking; clicked => { root.change-thinking(); input.focus(); } }
+            Setting { name: "Интернет"; value: root.web ? "включён" : "выключен"; on: root.web; clicked => { root.change-web(); input.focus(); } }
         }
     }
 }

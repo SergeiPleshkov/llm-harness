@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // web: MCP server (stdio, NDJSON) that gives the local model internet access in the llama-server web UI.
 // llama-server spawns it from --mcp-servers-config and names the tools after the server key: web_search, web_fetch.
-//   search  DuckDuckGo results (title, url, snippet), no API key
+//   search  title, url and excerpts from Exa, from Parallel or DuckDuckGo while that one refuses; no API key
 //   fetch   a public web page as plain text. Localhost, private-network and Tailscale addresses are refused,
 //           for literal IPs, after every redirect and at connect time, so the model cannot reach this PC or the LAN.
 // Self-contained (Node 18+, no dependencies). stdout is the protocol channel; WEB_MCP_LOG=<file> appends a JSONL log.
@@ -15,7 +15,10 @@ import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 const SEARCH_URL = process.env.WEB_MCP_SEARCH_URL || 'https://html.duckduckgo.com/html/';
+const EXA_URL = process.env.WEB_MCP_EXA_URL || 'https://mcp.exa.ai/mcp';
+const PARALLEL_URL = process.env.WEB_MCP_PARALLEL_URL || 'https://mcp.parallel.ai/mcp';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const PLAIN_UA = 'llm-web-reader/1.0';
 const TIMEOUT_MS = 20000;
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -25,7 +28,8 @@ const MAX_CHARS = 60000;
 export const TOOLS = [
   {
     name: 'search',
-    description: 'Search the web with DuckDuckGo. Returns titles, URLs and snippets; read a result with the fetch tool.',
+    description: 'Search the web. Returns titles, URLs and excerpts, which often hold the answer already; '
+      + 'read a result in full with the fetch tool.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -207,28 +211,89 @@ export function parseSearchResults(html, max = 8) {
   return out;
 }
 
-export async function search({ query, max_results: max = 8 } = {}) {
-  if (!query || typeof query !== 'string') throw new Error('query is required');
-  const n = Math.min(Math.max(Number(max) || 8, 1), 10);
+async function duckduckgo(query, n) {
   const r = await request(SEARCH_URL, {
     method: 'POST', allowPrivate: true, body: new URLSearchParams({ q: query }).toString(),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
   });
-  if (r.location) throw new Error('DuckDuckGo redirected the query; try again later');
+  if (r.location) throw new Error('redirected the query');
   const html = decodeBody(r.body, r.headers['content-type']);
   const results = parseSearchResults(html, n);
-  if (!results.length && (r.status !== 200 || /anomaly|captcha|challenge/i.test(html))) {
-    throw new Error(`DuckDuckGo refused the query (HTTP ${r.status}, bot check); try again in a minute`);
-  }
+  if (!results.length && (r.status !== 200 || /anomaly|captcha|challenge/i.test(html))) throw new Error(`HTTP ${r.status}, bot check`);
+  return results;
+}
+
+// Exa and Parallel offer their search to agents as MCP servers that need no key. One call, without a handshake.
+async function askService(url, name, args) {
+  const r = await get(url, {
+    method: 'POST', allowPrivate: true, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    headers: { 'user-agent': PLAIN_UA, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  });
+  const body = decodeBody(r.body);
+  if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+  const reply = JSON.parse(/^data: ?(\{.*)$/m.exec(body)?.[1] ?? body);
+  const text = (reply.result?.content || []).map((c) => c.text || '').join('\n');
+  if (reply.error || reply.result?.isError) throw new Error((reply.error?.message || text || 'error').slice(0, 200));
+  return text;
+}
+
+async function exa(query, n) {
+  const text = await askService(EXA_URL, 'web_search_exa', { query, objective: query, numResults: n });
+  const results = text.split(/\n+---\n+(?=Title: )/).flatMap((part) => {
+    const [head, ...rest] = part.split('\nHighlights:\n');
+    const field = (name) => new RegExp(`^${name}: (.+)$`, 'm').exec(head)?.[1];
+    return field('URL') ? { title: field('Title') || field('URL'), url: field('URL'), date: /^\d{4}-\d\d-\d\d/.exec(field('Published'))?.[0],
+      snippet: rest.join('\n') } : [];
+  });
+  if (!results.length && !/no .*results/i.test(text)) throw new Error(text.slice(0, 200) || 'empty answer');
+  return results;
+}
+
+async function parallel(query) {
+  const { results } = JSON.parse(await askService(PARALLEL_URL, 'web_search', { objective: query, search_queries: [query] }));
+  return results.map((r) => ({ title: r.title || r.url, url: r.url, date: r.publish_date, snippet: (r.excerpts || []).join('\n...\n') }));
+}
+
+// The next engine answers when one refuses, and the one that refused is left alone for a while. DuckDuckGo is last: it
+// wants a proof of being human after a few searches in a row.
+const ENGINES = [{ name: 'Exa', find: exa }, { name: 'Parallel', find: parallel }, { name: 'DuckDuckGo', find: duckduckgo }];
+const REST_MS = 10 * 60000;
+const EXCERPTS_CHARS = 12000; // of all the results of one search together
+
+function excerpt(text, max) {
+  const s = text.replace(/[ \t]+$/gm, '').replace(/\n{2,}/g, '\n').trim();
+  return s.length > max ? `${s.slice(0, max)}...` : s;
+}
+
+export async function search({ query, max_results: max = 8 } = {}) {
+  if (!query || typeof query !== 'string') throw new Error('query is required');
+  const n = Math.min(Math.max(Number(max) || 8, 1), 10);
   const today = new Date().toISOString().slice(0, 10);
-  if (!results.length) return `No results for "${query}" (searched ${today}).`;
-  return `Search results for "${query}" (searched ${today}):\n\n`
-    + results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}${x.snippet ? `\n   ${x.snippet}` : ''}`).join('\n\n');
+  const refused = [];
+  let answered = false;
+  for (const engine of ENGINES) {
+    if (Date.now() < (engine.restUntil || 0)) { refused.push(`${engine.name}: resting after a refusal`); continue; }
+    try {
+      const results = (await engine.find(query, n)).slice(0, n);
+      answered = true;
+      if (!results.length) continue;
+      return `Search results for "${query}" (${engine.name}, ${today}):\n\n`
+        + results.map((x, i) => [`${i + 1}. ${x.title}${x.date ? ` (${x.date})` : ''}`, `   ${x.url}`,
+          excerpt(x.snippet, EXCERPTS_CHARS / results.length).replace(/^(?=.)/gm, '   ')].filter(Boolean).join('\n')).join('\n\n');
+    } catch (e) {
+      engine.restUntil = Date.now() + REST_MS;
+      refused.push(`${engine.name}: ${e.message}`);
+    }
+  }
+  if (answered) return `No results for "${query}" (searched ${today}).`;
+  throw new Error(`no search engine answers now (${refused.join('; ')}). Do not search again: open a page whose address you know, or answer without the web and say so`);
 }
 
 export async function fetchPage({ url, offset = 0, max_chars: maxChars = DEFAULT_CHARS } = {}, { allowPrivate = false } = {}) {
   if (!url || typeof url !== 'string') throw new Error('url is required');
-  const r = await get(url, { allowPrivate });
+  let r = await get(url, { allowPrivate });
+  // Wikipedia, for one, serves programs that say what they are and turns away those that look like a browser.
+  if (r.status === 403 || r.status === 429) r = await get(url, { allowPrivate, headers: { 'user-agent': PLAIN_UA } });
   if (r.status >= 400) throw new Error(`HTTP ${r.status} for ${r.url}`);
   const type = String(r.headers['content-type'] || '').toLowerCase();
   let title = '', text;

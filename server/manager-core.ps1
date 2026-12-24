@@ -28,6 +28,7 @@ function Write-McpConfig($cfg, [string]$Root) {
 function Get-ServerFiles($cfg, [bool]$UseMtp) {
   $files = @($cfg.bin, $cfg.model, $cfg.mmproj, $cfg.apiKeyFile)
   if ($UseMtp) { $files += $cfg.mtp.model }
+  if ($cfg.lora) { $files += $cfg.lora }
   return $files
 }
 
@@ -53,6 +54,13 @@ function Get-ServerArgs($cfg, [string]$HostList, [string]$PortText, [bool]$UseMt
   }
   if ($null -ne $cfg.cacheRamMiB) { $a += @('--cache-ram', [string]$cfg.cacheRamMiB) }
   if ($UseMtp) { $a += @('--spec-type', 'draft-mtp', '--spec-draft-model', $cfg.mtp.model, '--spec-draft-n-max', [string]$cfg.mtp.nMax) }
+  # Loaded but off: only the requests that ask for it get it.
+  if ($cfg.lora) { $a += @('--lora', $cfg.lora, '--lora-init-without-apply') }
+  # For the programs that send no values of their own: Qwen Code.
+  foreach ($pair in @('temperature', '--temp'), @('top_p', '--top-p'), @('top_k', '--top-k'), @('min_p', '--min-p')) {
+    $value = $cfg.sampling.($pair[0])
+    if ($null -ne $value) { $a += @($pair[1], ([IFormattable]$value).ToString($null, [Globalization.CultureInfo]::InvariantCulture)) }
+  }
   # MCP also switches the CORS default to localhost. The web UI is same-origin (also from the laptop), so it is unaffected.
   if ($McpConfigPath) { $a += @('--mcp-servers-config', $McpConfigPath) }
   # Optional "corsOrigin" in server.json: ONE origin allowed to call the API from a browser/webview (e.g. the Pluely

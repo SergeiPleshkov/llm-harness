@@ -28,7 +28,10 @@
         "enabled": true,
         "model": "C:\\llm\\models\\qwen4\\mtp-Qwen4-35B-A3B-Q4_0.gguf",
         "nMax": 2
-      }
+      },
+      "sampling": { "temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0 },
+      "lora": "C:\\llm\\models\\qwen4\\qwen4-35b-a3b-multilingual-fix.gguf",
+      "chat": { "temperature": 0.6, "top_p": 0.9, "top_k": 20, "min_p": 0.05 }
     },
     "gemma4": {
       "bin": "C:\\llm\\bin\\b13001\\llama-server.exe",

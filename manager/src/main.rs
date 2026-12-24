@@ -6,6 +6,7 @@
 //! On macOS it is the laptop's side: the same window under an icon in the menu bar, with the state of the desktop.
 #![windows_subsystem = "windows"]
 
+mod answer;
 mod chat;
 mod client;
 mod core;
@@ -302,6 +303,7 @@ impl Ui {
         window.set_rows(ModelRc::from(self.chat.rows.clone()));
         window.set_busy(self.chat.busy());
         window.set_pictures(model(self.chat.draft()));
+        fill_settings(&window, self.chat.settings);
         if let Some(view) = &self.view {
             fill_chat(&window, view);
         }
@@ -359,6 +361,8 @@ impl Ui {
                 ui.update_chat(true);
             })
         });
+        window.on_change_thinking(|| with_ui(|ui| ui.change_chat(|s| s.thinking = !s.thinking)));
+        window.on_change_web(|| with_ui(|ui| ui.change_chat(|s| s.web = !s.web)));
         window.on_read_history(|| with_ui(|ui| ui.show_history()));
         window.on_open_conversation(|id| {
             with_ui(move |ui| {
@@ -430,6 +434,15 @@ impl Ui {
     fn chat_event(&mut self, id: u64, event: chat::Event) {
         self.chat.event(id, event);
         self.update_chat(false);
+    }
+
+    /// From the next question on.
+    fn change_chat(&mut self, change: impl FnOnce(&mut answer::Settings)) {
+        change(&mut self.chat.settings);
+        self.chat.settings.save();
+        if let Some(window) = &self.chat_window {
+            fill_settings(window, self.chat.settings);
+        }
     }
 
     /// Another computer has changed the conversations.
@@ -577,6 +590,11 @@ impl Ui {
         }
         self.tray_view = self.view.clone();
     }
+}
+
+fn fill_settings(window: &ChatWindow, settings: answer::Settings) {
+    window.set_thinking(settings.thinking);
+    window.set_web(settings.web);
 }
 
 fn fill_chat(window: &ChatWindow, view: &View) {

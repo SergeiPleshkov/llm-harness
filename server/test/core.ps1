@@ -19,7 +19,8 @@ Check 'the llama-server command line is unchanged' $line ('-m C:\llm\models\qwen
   '--alias qwen4-35b-a3b --host 127.0.0.1,100.64.0.1 --port 8080 -ngl all -fa on -ctk q8_0 -ctv q8_0 --jinja --api-key-file C:\llm\secrets\api-key.txt --metrics ' +
   '-np 1 --kv-unified-per-slot 262144 -ot per_layer_token_embd=CPU --reasoning-budget 24576 ' +
   '--reasoning-budget-message "I have thought long enough and must answer now with what I have." --cache-ram 4096 ' +
-  '--spec-type draft-mtp --spec-draft-model C:\llm\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf --spec-draft-n-max 2 --mcp-servers-config C:\llm\run\mcp.json')
+  '--spec-type draft-mtp --spec-draft-model C:\llm\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf --spec-draft-n-max 2 ' +
+  '--lora C:\llm\models\qwen4\qwen4-35b-a3b-multilingual-fix.gguf --lora-init-without-apply --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0 --mcp-servers-config C:\llm\run\mcp.json')
 
 foreach ($f in Get-ChildItem $server -Filter *.ps1) {
   $errors = $null

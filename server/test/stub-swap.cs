@@ -45,13 +45,30 @@ static class StubSwap
             Send("pauseChanged", "{\"paused\":" + (paused ? "true" : "false") + ",\"models\":{}}");
             return;
         }
+        // The tools of the chat: one search.
+        if (path == "/upstream/heavy/tools")
+        {
+            string search = "{\"type\":\"mcp\",\"definition\":{\"type\":\"function\",\"function\":{\"name\":\"web_search\"}}}";
+            bool use = c.Request.HttpMethod == "POST";
+            if (use) lock (gate) File.AppendAllText(log, "search\n");
+            byte[] reply = Encoding.UTF8.GetBytes(use ? "{\"plain_text_response\":\"stub page\"}" : "[" + search + "]");
+            c.Response.OutputStream.Write(reply, 0, reply.Length);
+            c.Response.Close();
+            return;
+        }
         if (path == "/v1/chat/completions")
         {
             string question = new StreamReader(c.Request.InputStream, Encoding.UTF8).ReadToEnd();
             lock (gate) File.AppendAllText(log, question.Contains("data:image/png;base64,") ? "picture\n" : "chat\n");
             if (paused) { c.Response.StatusCode = 503; c.Response.Close(); return; }
             string text = question.Contains("\u0432\u0442\u043e\u0440\u043e\u0439") ? "second answer" : "**first** answer\\n```\\nlet a = 1;\\n```";
-            byte[] answer = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"" + text + "\"}}]}\n\ndata: [DONE]\n\n");
+            string delta = "{\"content\":\"" + text + "\"}";
+            if (question.Contains("\u043f\u043e\u0438\u0449\u0438") && question.Contains("\"tools\""))   // a question that needs a search
+            {
+                delta = question.Contains("stub page") ? "{\"content\":\"found it\"}"
+                    : "{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}}]}";
+            }
+            byte[] answer = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":" + delta + "}]}\n\ndata: [DONE]\n\n");
             c.Response.OutputStream.Write(answer, 0, answer.Length);
             c.Response.Close();
             return;
