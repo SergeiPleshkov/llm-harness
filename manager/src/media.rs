@@ -25,11 +25,15 @@ pub struct Made {
     pub data: Option<Arc<Vec<u8>>>,
     /// The picture itself; for a video one of its frames, for a 3D model what it was made from.
     pub picture: Option<Picture>,
+    /// The name of that picture, where it is another file.
+    pub poster: Option<String>,
+    /// This computer does not have the file yet. It stays in the conversation, or the others would delete theirs.
+    pub missing: bool,
 }
 
 impl Made {
     pub fn is_picture(&self) -> bool {
-        self.picture.as_ref().is_some_and(|p| p.name == self.name)
+        self.name.ends_with(".png") || self.name.ends_with(".jpg")
     }
 
     pub fn is_video(&self) -> bool {
@@ -38,11 +42,12 @@ impl Made {
 
     /// Under the file in the window.
     pub fn title(&self) -> String {
-        match self.name.rsplit('.').next() {
+        let kind = match self.name.rsplit('.').next() {
             Some("mp4") => format!("Видео, {} с", seconds(&self.arguments)),
             Some("glb") => "3D-модель".into(),
             _ => "Картинка".into(),
-        }
+        };
+        if self.missing { format!("{kind}, ещё не на этом компьютере") } else { kind }
     }
 }
 
@@ -206,7 +211,10 @@ pub fn read(answer: &Value, tool: &str, arguments: &Value, source: Option<&Pictu
     let file = &answer["files"][0];
     let data = decode(&file["data"]).ok_or("ПК не прислал файла")?;
     let ending = file["name"].as_str().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    let made = |name, data, picture| Made { name, tool: tool.into(), arguments: arguments.clone(), data, picture };
+    let made = |name: String, data, picture: Option<Picture>| {
+        let poster = picture.as_ref().map(|p| p.name.clone()).filter(|p| *p != name);
+        Made { name, tool: tool.into(), arguments: arguments.clone(), data, picture, poster, missing: false }
+    };
     match ending.as_str() {
         "png" | "jpg" => {
             let picture = Picture::saved(&picture::new_name(&ending), data)?;
@@ -227,7 +235,9 @@ pub mod tests {
     use crate::picture::tests::sample;
 
     pub fn video() -> Made {
-        Made { name: picture::new_name("mp4"), tool: "make_video".into(), arguments: json!({ "prompt": "a cat" }), data: Some(Arc::new(b"film".to_vec())), picture: Some(sample(9, 5)) }
+        let picture = sample(9, 5);
+        let (name, data) = (picture::new_name("mp4"), Some(Arc::new(b"film".to_vec())));
+        Made { name, tool: "make_video".into(), arguments: json!({ "prompt": "a cat" }), data, poster: Some(picture.name.clone()), picture: Some(picture), missing: false }
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub fn run(history: &History, folder: &Path, ask: Ask) -> Result<bool, String> {
         let side = remote.and_then(|c| Some((version_of(c)?, c["deleted"] == true)));
         let local = here.get(&id).copied();
         let done = match step(local, side, last.get(&id.to_string()).and_then(Value::as_u64)) {
-            Step::Nothing => Ok(local.filter(|_| side.is_some()).map(|l| l.0)),
+            Step::Nothing => fetch(history, id, remote, ask).map(|()| local.filter(|_| side.is_some()).map(|l| l.0)),
             Step::Push => push(history, id, remote, ask),
             Step::Pull => pull(history, id, local.map(|l| l.0), ask),
             Step::PullBeside => history.copy(id).and_then(|new| {
@@ -94,6 +94,31 @@ fn push(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result<
         (409, _) => Ok(None),
         answer => expect(answer).map(|_| version_of(&chat)),
     }
+}
+
+/// Files that the same conversation has there and not here: a version that did not know them has copied it.
+fn fetch(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result<(), String> {
+    let there: Vec<_> = remote.and_then(|c| c["pictures"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    let here = history.pictures(id);
+    if there.iter().all(|name| here.iter().any(|h| h == name)) {
+        return Ok(());
+    }
+    let mut came = false;
+    for name in pictures_of(&history.read(id)?).iter().filter(|n| there.contains(&n.as_str()) && !here.contains(n)) {
+        if crate::history::parse_name(&format!("{id}-{name}")).is_some()
+            && let (200, data) = ask("GET", &format!("/chats/{id}-{name}"), b"")?
+        {
+            history.write_picture(id, name, &data)?;
+            came = true;
+        }
+    }
+    if came {
+        history.files_came();
+    }
+    Ok(())
 }
 
 /// None: the one here has changed in the meantime.
@@ -160,6 +185,22 @@ mod tests {
         assert!(there[0].pictures.len() == 2 && there[0].pictures[0].data == big.pictures[0].data);
         assert_eq!(std::fs::read(pc.picture(1, &there[0].made[0].name)).unwrap(), b"film");
         assert_eq!(texts(&mac, 2), ["с ПК"]);
+
+        // The Mac got it from a version that did not know videos. Going on there must not delete the video on the PC.
+        let film = &there[0].made[0];
+        for name in [&film.name, film.poster.as_ref().unwrap()] {
+            std::fs::remove_file(mac.picture(1, name)).unwrap();
+        }
+        let mut talk = mac.load(1).unwrap();
+        assert!(talk[0].made[0].missing && talk[0].made[0].poster == film.poster);
+        talk.push(message("ещё"));
+        let (_, mac_seen) = mac.save(1, &talk, Some(mac_seen)).unwrap();
+        assert_eq!(sync(), Ok(true));
+        assert_eq!(std::fs::read(pc.picture(1, &film.name)).unwrap(), b"film");
+        // The next exchange brings it.
+        assert_eq!(sync(), Ok(true));
+        let talk = mac.load(1).unwrap();
+        assert!(!talk[0].made[0].missing && talk[0].made[0].picture.is_some());
 
         // It goes on on either side.
         pc.save(1, &[message("дальше")], Some(mac_seen)).unwrap();

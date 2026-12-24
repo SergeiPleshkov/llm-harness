@@ -127,13 +127,14 @@ impl History {
             let name = m["name"].as_str()?;
             // The names may come from another computer, and the window opens these files.
             parse_name(&format!("{id}-{name}"))?;
+            let poster = m["poster"].as_str().filter(|p| parse_name(&format!("{id}-{p}")).is_some()).map(String::from);
             let is_picture = name.ends_with(".png") || name.ends_with(".jpg");
-            let picture = match picture(if is_picture { &m["name"] } else { &m["poster"] }).transpose() {
+            let picture = match picture(&if is_picture { json!(name) } else { json!(poster) }).transpose() {
                 Ok(picture) => picture,
                 Err(e) => return Some(Err(e)),
             };
-            let there = if is_picture { picture.is_some() } else { self.picture(id, name).exists() };
-            there.then(|| Ok(Made { name: name.into(), tool: core::text(&m["tool"]), arguments: m["arguments"].clone(), data: None, picture }))
+            let missing = !self.picture(id, name).exists();
+            Some(Ok(Made { name: name.into(), tool: core::text(&m["tool"]), arguments: m["arguments"].clone(), data: None, picture, poster, missing }))
         };
         let message = |m: &Value| {
             let made = m["made"].as_array().into_iter().flatten().filter_map(made).collect::<Result<_, _>>()?;
@@ -165,6 +166,11 @@ impl History {
     pub fn pictures(&self, id: u64) -> Vec<String> {
         let files = std::fs::read_dir(&self.folder).into_iter().flatten().flatten();
         files.filter_map(|f| parse_name(f.file_name().to_str()?).filter(|n| n.0 == id)?.1.map(Into::into)).collect()
+    }
+
+    /// Files have come for a conversation that has not changed.
+    pub fn files_came(&self) {
+        changed();
     }
 
     /// As it is on the disk.
@@ -232,7 +238,7 @@ impl History {
             }
             if let Some(data) = &made.data {
                 self.write_picture(id, &made.name, data)?;
-            } else if id != old && !made.is_picture() {
+            } else if id != old && made.picture.as_ref().is_none_or(|p| p.name != made.name) {
                 let _ = std::fs::copy(self.picture(old, &made.name), self.picture(id, &made.name)); // the other computer may have deleted it
             }
         }
@@ -245,8 +251,8 @@ impl History {
             if !m.made.is_empty() {
                 let made = |f: &Made| {
                     let mut file = json!({ "name": f.name, "tool": f.tool, "arguments": f.arguments });
-                    if let Some(poster) = f.picture.as_ref().filter(|_| !f.is_picture()) {
-                        file["poster"] = json!(poster.name);
+                    if let Some(poster) = &f.poster {
+                        file["poster"] = json!(poster);
                     }
                     file
                 };
@@ -336,7 +342,8 @@ mod tests {
         let (split, _) = history.save(9, &loaded, Some(seen)).unwrap();
         assert!(split != 9 && history.load(split).unwrap()[1].made.len() == 1);
         std::fs::write(folder.join("10.json"), r#"{"updated":1,"messages":[{"role":"assistant","content":"","made":[{"name":"../../x.mp4"},{"name":"1.mp4"}]}]}"#).unwrap();
-        assert!(history.load(10).unwrap()[0].made.is_empty());
+        let loaded = history.load(10).unwrap();
+        assert!(loaded[0].made.len() == 1 && loaded[0].made[0].missing);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

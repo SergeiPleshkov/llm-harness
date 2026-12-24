@@ -6,6 +6,12 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.8.1 - 2026-12-24
+
+- Videos, pictures and 3D models that did not come with their conversation are fetched later. That happened when a client got the
+  conversation before it was updated to 1.8.
+- A client that does not have such a file yet keeps it in the conversation. Before, going on there deleted it everywhere.
+
 ## 1.8.0 - 2026-12-24
 
 - The chat makes pictures, videos with sound and 3D models, and changes pictures, when it is asked to in plain words: "сделай видео,

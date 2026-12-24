@@ -221,7 +221,8 @@ impl Chat {
     /// Shows what another computer has added to this conversation.
     pub fn refresh(&mut self) {
         let Some(file) = self.file.filter(|_| !self.busy()) else { return };
-        if self.history.version(file) == self.seen {
+        let arrived = |m: &Made| m.missing && self.history.picture(file, &m.name).exists();
+        if self.history.version(file) == self.seen && !self.messages.iter().flat_map(|m| &m.made).any(arrived) {
             return;
         }
         if self.history.list().iter().any(|e| e.id == file) { self.read(file) } else { self.clear() }
@@ -678,7 +679,7 @@ mod tests {
         chat.source = Some(Source::Server("/nowhere".into()));
         chat.send("нарисуй кота и сделай видео");
         let picture = sample(8, 8);
-        let drawn = Made { name: picture.name.clone(), tool: "make_picture".into(), arguments: json!({ "prompt": "a cat" }), data: None, picture: Some(picture) };
+        let drawn = Made { name: picture.name.clone(), tool: "make_picture".into(), arguments: json!({ "prompt": "a cat" }), data: None, picture: Some(picture), poster: None, missing: false };
         let kinds = |chat: &Chat| chat.rows.iter().map(|r| r.kind).collect::<Vec<_>>();
         for event in [Event::Text("Вот:".into()), Event::Making("Рисует".into()), Event::Made(drawn), Event::Making("Делает видео".into())] {
             chat.event(chat.id, event);
