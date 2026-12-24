@@ -6,12 +6,15 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.7.0 - 2026-12-24
+
 - The chat has settings of its own, apart from those for code: a calmer sampling, a prompt that asks for one language and for
-  checked facts, and an adapter that keeps Chinese, Korean and English words out of Russian answers. Code is still written by
-  the unchanged model. An older server needs three lines in its `server.json`: see README.
+  checked facts, and an adapter against Chinese, Korean and English words in Russian answers: letters that do not belong
+  there were in 12 of 20 answers before and in 5 of 30 now. Code is still written by the unchanged model. An older server needs three lines in its `server.json`: see README.
 - The chat searches the web and reads pages before it answers questions about facts, and shows what it is doing.
 - Switches in the chat: whether the model thinks before it answers and whether it may use the web. Each computer keeps its own.
-- `web_search` asks Bing while DuckDuckGo refuses with a bot check.
+- `web_search` asks Exa, and Parallel or DuckDuckGo when that one refuses: no key, and the results come with the text that
+  answers the question. DuckDuckGo alone gave up after two or three searches in a row. Wikipedia opens again.
 - The text cursor in the empty chat field no longer stands on top of the word "Сообщение".
 
 ## 1.6.0 - 2026-12-23

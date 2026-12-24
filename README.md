@@ -30,8 +30,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   desktop keeps them in `~/.llm-harness/chats`, clients have a copy there; "История" opens and deletes them. The model
   searches the web and reads pages when an answer needs facts, and links its sources. Two switches under the field:
   "Размышления" (without them answers come about three times faster and are less careful) and "Интернет".
-- **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
-  or Bing while that one refuses; no key) and `web_fetch` (refuses local and private addresses).
+- **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (Exa,
+  or Parallel and DuckDuckGo while that one refuses; no key) and `web_fetch` (refuses local and private addresses).
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
   is shown by the CLI); Continue gets a direct Qwen chat and Agent mode (set tool policies to "Automatic" for
   unattended work).
@@ -352,11 +352,13 @@ A server that was set up before 1.7.0 keeps its `server.json`: copy `sampling`, 
 - An NVIDIA driver profile does not tell a game from other programs: Chrome, Explorer and Discord have one too.
 - `taskkill` without `/f` does nothing to a windowless llama-server, so unloading would take 10 s instead of 1.
 - Qwen4 35B slips Chinese, Korean or English words into Russian text, and neither sampling nor the prompt stops it. A
-  [small LoRA for the last layer](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) does. llama-server
+  [small LoRA for the last layer](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) helps: 5 of 30 answers
+  had such letters instead of 12 of 20, and 9 of 30 without thinking. A stronger adapter makes it worse. llama-server
   loads it switched off (`--lora-init-without-apply`), and only the model name `chat` turns it on, so code is written by
   the unchanged model.
-- DuckDuckGo answers with a bot check after two or three searches in a row; `web_search` then asks Bing and leaves
-  DuckDuckGo alone for ten minutes.
+- DuckDuckGo answers with a bot check after two or three searches in a row, and Bing's feed gives a program results that have
+  nothing to do with the question. The search services for agents, Exa and Parallel, work without a key and return the text
+  that answers it. Your searches go to them, not the conversation.
 
 ## Credits
 

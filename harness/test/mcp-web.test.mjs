@@ -27,8 +27,12 @@ const DDG_HTML = `<div id="links" class="results">
 </div>
 </div>`;
 
-const FEED = `<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><title>Bing: x</title><link>http://www.bing.com/search</link>
-<item><title>Tom &amp;amp; Jerry</title><link>https://example.net/a?b=1&amp;c=2</link><description>About &lt;b&gt;both&lt;/b&gt;</description></item></channel></rss>`;
+// Answers of the search services, in the form that they had on 2026-12-24
+const event = (text) => `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text }] } })}\n\n`;
+const EXA = event(['Title: Tickets\nURL: https://example.net/a?b=1\nPublished: 2026-12-24T00:28:53.895Z\nAuthor: N/A\nHighlights:\n## Prices\n\n30 days: 110\n\n---\n\nmore',
+  `Title: Second\nURL: https://example.net/b\nPublished: N/A\nAuthor: N/A\nHighlights:\n${'y'.repeat(9000)}`].join('\n\n---\n\n'));
+const PARALLEL = event(JSON.stringify({ search_id: 's', results: [
+  { url: 'https://example.net/c', title: 'Third', publish_date: null, excerpts: ['one', 'two'] }] }));
 
 const PAGE = `<html><head><title>Test &mdash; page</title><style>.x{}</style></head><body>
 <nav><a href="/">Home</a></nav>
@@ -57,10 +61,19 @@ const server = http.createServer((req, res) => {
       res.end(DDG_HTML);
     });
   }
-  if (req.url.startsWith('/feed?')) {
-    if (server.noFeed) { res.writeHead(429); return res.end(); }
-    res.writeHead(200, { 'content-type': 'text/xml; charset=utf-8' });
-    return res.end(FEED);
+  if (req.url === '/exa' || req.url === '/parallel') {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    return req.on('end', () => {
+      (server.asked ??= []).push([req.url, JSON.parse(body).params]);
+      if (server.refuse?.includes(req.url)) { res.writeHead(429); return res.end(); }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(req.url === '/exa' ? EXA : PARALLEL);
+    });
+  }
+  if (req.url === '/no-browsers') {
+    res.writeHead(/Mozilla/.test(req.headers['user-agent']) ? 429 : 200, { 'content-type': 'text/plain' });
+    return res.end('for programs');
   }
   if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(PAGE); }
   if (req.url === '/moved') { res.writeHead(302, { location: '/page' }); return res.end(); }
@@ -75,7 +88,8 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 process.env.WEB_MCP_SEARCH_URL = `${base}/search`;
-process.env.WEB_MCP_BING_URL = `${base}/feed`;
+process.env.WEB_MCP_EXA_URL = `${base}/exa`;
+process.env.WEB_MCP_PARALLEL_URL = `${base}/parallel`;
 const web = await import('../../server/mcp/web.mjs');
 after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
@@ -107,21 +121,23 @@ test('parseSearchResults resolves redirect links and skips ads', () => {
   assert.equal(web.parseSearchResults(DDG_HTML, 1).length, 1);
 });
 
-test('search posts the query and numbers the results', async () => {
-  const out = await web.search({ query: 'тест query' });
-  assert.equal(server.lastSearch, 'тест query');
-  assert.match(out, /^Search results for "тест query" \(DuckDuckGo, \d{4}-\d\d-\d\d\):/);
-  assert.match(out, /1\. First & best\n {3}https:\/\/example\.org\/a\n {3}Snippet with bold text/);
-  assert.match(out, /2\. Second\n {3}https:\/\/example\.com\/b\?x=1/);
+test('search returns excerpts of a limited length', async () => {
+  const out = await web.search({ query: 'тест query', max_results: 5 });
+  assert.deepEqual(server.asked, [['/exa', { name: 'web_search_exa', arguments: { query: 'тест query', objective: 'тест query', numResults: 5 } }]]);
+  assert.match(out, /^Search results for "тест query" \(Exa, \d{4}-\d\d-\d\d\):/);
+  assert.match(out, /\n1\. Tickets \(2026-12-24\)\n {3}https:\/\/example\.net\/a\?b=1\n {3}## Prices\n {3}30 days: 110\n {3}---\n {3}more\n\n2\. Second\n {3}https:\/\/example\.net\/b\n {3}y{6000}\.\.\.$/);
 });
 
-test('another engine answers while one refuses', async () => {
-  const expected = /\(Bing, .*\):\n\n1\. Tom & Jerry\n {3}https:\/\/example\.net\/a\?b=1&c=2\n {3}About both$/;
-  assert.match(await web.search({ query: 'too many' }), expected);
-  assert.match(await web.search({ query: 'too many' }), expected);
-  assert.equal(server.refusals, 1); // it is left alone for a while
-  server.noFeed = true;
+test('the next engine answers while one refuses', async () => {
+  server.asked = [];
+  server.refuse = ['/exa'];
+  assert.match(await web.search({ query: 'x' }), /\(Parallel, .*\):\n\n1\. Third\n {3}https:\/\/example\.net\/c\n {3}one\n {3}\.\.\.\n {3}two$/);
+  server.refuse = ['/parallel'];
+  const out = await web.search({ query: 'x' });
+  assert.match(out, /\(DuckDuckGo, .*\):\n\n1\. First & best\n {3}https:\/\/example\.org\/a\n {3}Snippet with bold text\n\n2\. Second\n {3}https:\/\/example\.com\/b\?x=1$/);
+  assert.equal(server.lastSearch, 'x');
   await assert.rejects(web.search({ query: 'too many' }), /no search engine answers now .*Do not search again/);
+  assert.deepEqual(server.asked.map((a) => a[0]), ['/exa', '/parallel', '/parallel']); // one that refused is left alone for a while
 });
 
 test('fetchPage follows redirects, decodes gzip and charsets, pages long text', async () => {
@@ -132,6 +148,10 @@ test('fetchPage follows redirects, decodes gzip and charsets, pages long text', 
   assert.match(first, /\[characters 0-1000 of 2500; next offset 1000\]/);
   const last = await web.fetchPage({ url: `${base}/long`, offset: 2000, max_chars: 1000 }, { allowPrivate: true });
   assert.match(last, /\[characters 2000-2500 of 2500\]\n\nx{500}$/);
+});
+
+test('fetchPage gives its plain name where browsers are turned away', async () => {
+  assert.match(await web.fetchPage({ url: `${base}/no-browsers` }, { allowPrivate: true }), /for programs$/);
 });
 
 test('fetchPage rejects errors, binary types, other schemes and private addresses', async () => {
