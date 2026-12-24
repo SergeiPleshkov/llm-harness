@@ -105,7 +105,11 @@ pub struct Message {
 /// The conversation as the model gets it, and its pictures: the tools name them by their number.
 fn for_model(messages: &[Message]) -> (Vec<Value>, Vec<Picture>) {
     let (mut all, mut pictures, mut calls) = (Vec::new(), Vec::<Picture>::new(), 0);
-    let part = |label: String, p: &Picture| [json!({ "type": "text", "text": label }), json!({ "type": "image_url", "image_url": { "url": p.url() } })];
+    let part = |label: String, p: &Picture| {
+        let label = if p.is_missing() { format!("{label} (it is on another computer, you cannot see it)") } else { label };
+        let picture = Some(p).filter(|p| !p.is_missing()).map(|p| json!({ "type": "image_url", "image_url": { "url": p.url() } }));
+        [json!({ "type": "text", "text": label })].into_iter().chain(picture)
+    };
     // An answer cannot hold a picture, so the model sees its own ones with the next question.
     let mut content = Vec::new();
     for message in messages {
@@ -221,11 +225,24 @@ impl Chat {
     /// Shows what another computer has added to this conversation.
     pub fn refresh(&mut self) {
         let Some(file) = self.file.filter(|_| !self.busy()) else { return };
-        let arrived = |m: &Made| m.missing && self.history.picture(file, &m.name).exists();
-        if self.history.version(file) == self.seen && !self.messages.iter().flat_map(|m| &m.made).any(arrived) {
+        let missing = |m: &Message| {
+            let pictures = m.pictures.iter().filter(|p| p.is_missing()).map(|p| p.name.clone());
+            pictures.chain(m.made.iter().filter(|f| f.missing).map(|f| f.name.clone())).collect::<Vec<_>>()
+        };
+        let arrived = self.messages.iter().flat_map(missing).any(|name| self.history.picture(file, &name).exists());
+        if self.history.version(file) == self.seen && !arrived {
             return;
         }
         if self.history.list().iter().any(|e| e.id == file) { self.read(file) } else { self.clear() }
+    }
+
+    /// Asks the other computer for a file: "5-17.mp4".
+    pub fn fetch(&mut self, file: &str) {
+        if let Some((id, Some(name))) = crate::history::parse_name(file) {
+            self.history.want(id, name);
+            self.refresh();
+            self.show();
+        }
     }
 
     pub fn delete(&mut self, file: u64) {
@@ -400,6 +417,9 @@ impl Chat {
         if keep || !matches!(self.phase, Phase::Running { .. }) {
             self.save();
         }
+        if matches!(self.phase, Phase::Idle) {
+            self.refresh(); // a file may have come meanwhile
+        }
         self.show();
     }
 
@@ -414,7 +434,14 @@ impl Chat {
     fn made_row(&self, made: &Made) -> ChatRow {
         let file = self.file.map(|id| self.history.picture(id, &made.name).display().to_string());
         let picture = made.picture.as_ref().map(Picture::image).unwrap_or_default();
-        ChatRow { picture, file: file.unwrap_or_default().into(), video: made.is_video(), ..row(RowKind::Made, &made.title()) }
+        let made_row = ChatRow { picture, file: file.unwrap_or_default().into(), video: made.is_video(), ..row(RowKind::Made, &made.title()) };
+        if made.missing { self.elsewhere(&made.name, made_row) } else { made_row }
+    }
+
+    /// The row of a file that another computer has.
+    fn elsewhere(&self, name: &str, row: ChatRow) -> ChatRow {
+        let id = self.file.unwrap_or_default();
+        ChatRow { missing: true, waiting: self.history.wanted(id).iter().any(|n| n == name), file: format!("{id}-{name}").into(), ..row }
     }
 
     /// Changes only the rows that differ, so that a long conversation is not laid out anew for every word.
@@ -422,7 +449,10 @@ impl Chat {
         let mut rows = Vec::new();
         for (i, message) in self.messages.iter().enumerate() {
             if message.mine {
-                rows.extend(message.pictures.iter().map(|p| ChatRow { picture: p.image(), ..row(RowKind::Picture, &p.name) }));
+                rows.extend(message.pictures.iter().map(|p| {
+                    let row = ChatRow { picture: p.image(), ..row(RowKind::Picture, &p.name) };
+                    if p.is_missing() { self.elsewhere(&p.name, ChatRow { plain: "Картинка".into(), ..row }) } else { row }
+                }));
                 if !message.text.is_empty() {
                     rows.push(row(RowKind::Question, &message.text));
                 }
@@ -455,7 +485,7 @@ impl Chat {
         }
         for (i, new) in rows.into_iter().enumerate() {
             match self.rows.row_data(i) {
-                Some(old) if old.kind == new.kind && old.plain == new.plain && old.file == new.file => {}
+                Some(old) if old.kind == new.kind && old.plain == new.plain && old.file == new.file && old.missing == new.missing && old.waiting == new.waiting => {}
                 Some(_) => self.rows.set_row_data(i, new),
                 None => self.rows.push(new),
             }
@@ -473,7 +503,7 @@ enum Part {
 }
 
 fn row(kind: RowKind, plain: &str) -> ChatRow {
-    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default(), file: Default::default(), video: false }
+    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default(), file: Default::default(), video: false, missing: false, waiting: false }
 }
 
 fn answer_rows(answer: &str) -> Vec<ChatRow> {
@@ -703,7 +733,24 @@ mod tests {
         assert_eq!((&messages[1]["tool_calls"][1]["function"]["name"], &messages[2]["tool_call_id"]), (&json!("make_video"), &json!("made1")));
         assert!(pictures.len() == 1 && messages[4]["content"][0]["text"] == "Picture 1, which you made:" && messages[4]["content"][2]["text"] == "другой цвет");
         chat.stop();
-        chat.delete(chat.list()[0].id);
+
+        // On another computer: the files are named, and come when they are asked for.
+        let id = chat.list()[0].id;
+        let film = std::fs::read_dir(&folder).unwrap().flatten().map(|f| f.path()).find(|f| f.extension().is_some_and(|e| e == "mp4")).unwrap();
+        for file in std::fs::read_dir(&folder).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e != "json")) {
+            std::fs::remove_file(file.path()).unwrap();
+        }
+        let mut chat = Chat::new(History::new(folder.clone()));
+        let film = film.file_name().unwrap().to_str().unwrap();
+        let row = |chat: &Chat| chat.rows.row_data(3).unwrap();
+        assert!(row(&chat).missing && !row(&chat).waiting && row(&chat).file == film && chat.rows.row_data(2).unwrap().missing);
+        assert!(for_model(&chat.messages).1[0].is_missing());
+        chat.fetch(film);
+        assert!(row(&chat).waiting);
+        chat.history.receive(id, film.split_once('-').unwrap().1, b"film").unwrap();
+        chat.refresh();
+        assert!(!row(&chat).missing && chat.rows.row_data(2).unwrap().missing);
+        chat.delete(id);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&folder);
     }

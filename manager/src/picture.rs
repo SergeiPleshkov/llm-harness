@@ -55,6 +55,15 @@ impl Picture {
         Ok(Self { name, data: Arc::new(data), preview: preview(&picture.into()) })
     }
 
+    /// Its file is on another computer.
+    pub fn missing(name: &str) -> Self {
+        Self { name: name.into(), data: Arc::default(), preview: SharedPixelBuffer::new(1, 1) }
+    }
+
+    pub fn is_missing(&self) -> bool {
+        self.data.is_empty()
+    }
+
     /// A small copy, for a file that is not a picture itself.
     pub fn small(data: &[u8]) -> Option<Self> {
         Self::new(&image::load_from_memory(data).ok()?.thumbnail(2 * PREVIEW, 2 * PREVIEW)).ok()

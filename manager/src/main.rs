@@ -384,6 +384,12 @@ impl Ui {
             }
         });
         window.on_open_file(|file| laptop::open_file(file.as_str().into()));
+        window.on_fetch_file(|file| {
+            with_ui(move |ui| {
+                ui.chat.fetch(&file);
+                ui.update_chat(false);
+            })
+        });
         window.on_save_file(|file| save_copy(file.as_str().into()));
         window.window().on_close_requested(|| {
             with_ui(Ui::close_chat);

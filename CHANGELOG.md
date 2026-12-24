@@ -6,6 +6,13 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.9.0 - 2026-12-24
+
+- Pictures, videos and 3D models stay on the computer where they were added or asked for. Other computers get the conversation
+  only, and show such a file as "на другом компьютере" with the button "Скачать", which brings a copy. If the other computer
+  is off, the copy comes when it is on again and LLM Manager still runs here. Copies made by earlier versions stay.
+- Update the desktop and the clients: an older version goes on copying all files.
+
 ## 1.8.1 - 2026-12-24
 
 - Videos, pictures and 3D models that did not come with their conversation are fetched later. That happened when a client got the

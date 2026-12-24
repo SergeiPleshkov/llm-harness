@@ -10,6 +10,9 @@ export struct ChatRow {
     // Of `made`: what the model has made for the user.
     file: string,
     video: bool,
+    // The file is on another computer; `waiting`: the user has asked for a copy.
+    missing: bool,
+    waiting: bool,
 }
 
 export struct HistoryRow { id: string, title: string, when: string }
@@ -45,6 +48,25 @@ component Setting inherits Rectangle {
     label := Text { text: root.name + ": " + root.value; color: root.on ? #CFE1F7 : #91A8C4; font-size: 12px; accessible-role: none; }
 }
 
+component Elsewhere inherits Rectangle {
+    in property <ChatRow> item;
+    callback fetch();
+    width: 270px;
+    height: 76px;
+    background: #121C2D;
+    border-color: #26364D;
+    border-width: 1px;
+    border-radius: 8px;
+    VerticalLayout {
+        padding-left: 14px;
+        alignment: center;
+        spacing: 8px;
+        Text { text: root.item.plain + " на другом компьютере"; color: #D5DDE8; font-size: 13px; }
+        if root.item.waiting: Text { text: "Жду, когда он пришлёт копию…"; color: #91A8C4; font-size: 12px; }
+        if !root.item.waiting: HorizontalLayout { alignment: start; Link { text: "Скачать"; clicked => { root.fetch(); } } }
+    }
+}
+
 component Item inherits VerticalLayout {
     in property <ChatRow> item;
     in property <string> code-font;
@@ -53,7 +75,12 @@ component Item inherits VerticalLayout {
     callback open-link(string);
     callback open-file(string);
     callback save-file(string);
+    callback fetch-file(string);
 
+    if root.item.missing: HorizontalLayout {
+        alignment: root.item.kind == RowKind.picture ? LayoutAlignment.end : LayoutAlignment.start;
+        Elsewhere { item: root.item; fetch => { root.fetch-file(root.item.file); } }
+    }
     if root.item.kind == RowKind.question: HorizontalLayout {
         padding-top: 10px;
         Rectangle { min-width: 60px; horizontal-stretch: 1; }
@@ -69,7 +96,7 @@ component Item inherits VerticalLayout {
             }
         }
     }
-    if root.item.kind == RowKind.picture: HorizontalLayout {
+    if root.item.kind == RowKind.picture && !root.item.missing: HorizontalLayout {
         alignment: end;
         Image {
             property <float> scale: min(1, 240 / max(1, max(self.source.width, self.source.height)));
@@ -80,7 +107,7 @@ component Item inherits VerticalLayout {
             accessible-label: "Картинка";
         }
     }
-    if root.item.kind == RowKind.made: VerticalLayout {
+    if root.item.kind == RowKind.made && !root.item.missing: VerticalLayout {
         spacing: 6px;
         HorizontalLayout {
             alignment: start;
@@ -207,6 +234,7 @@ export component ChatWindow inherits Window {
     callback open-link(string);
     callback open-file(string);
     callback save-file(string);
+    callback fetch-file(string);
     in property <[HistoryRow]> history;
     in-out property <bool> show-history;
     callback read-history();
@@ -297,7 +325,7 @@ export component ChatWindow inherits Window {
                 spacing: 6px;
                 Text { text: "Спросите " + root.model; color: #E5EAF2; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
                 Text { text: "Картинку можно вставить или перетащить сюда."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
-                Text { text: "История разговоров общая для ваших компьютеров."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: "История общая для ваших компьютеров, файлы остаются там, где вы их просили."; color: #91A8C4; horizontal-alignment: center; wrap: word-wrap; }
             }
             scroll := ScrollView {
                 visible: !root.show-history;
@@ -318,6 +346,7 @@ export component ChatWindow inherits Window {
                         open-link(url) => { root.open-link(url); }
                         open-file(file) => { root.open-file(file); }
                         save-file(file) => { root.save-file(file); }
+                        fetch-file(file) => { root.fetch-file(file); }
                     }
                 }
             }

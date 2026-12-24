@@ -1,6 +1,8 @@
 //! Conversations on the disk: one file for each in ~/.llm-harness/chats. The pictures of conversation 5, and
 //! the videos and 3D models that were made in it, lie beside 5.json as 5-<name>. The server has all of them, and every client has a copy: see sync.rs. So the file of a deleted conversation
-//! stays, without the messages, to tell the other computers. The version of a conversation is the time of its last change.
+//! stays, without the messages, to tell the other computers.
+//! The files themselves stay on the computer where they came into the conversation, until the user asks for a copy on
+//! another one: `want`. The version of a conversation is the time of its last change.
 
 use crate::chat::Message;
 use crate::core;
@@ -8,7 +10,8 @@ use crate::media::Made;
 use crate::picture::Picture;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +21,13 @@ const TITLE: usize = 80;
 /// The window, the server for the clients and the exchange with the server change the same files.
 static LOCK: Mutex<()> = Mutex::new(());
 static REVISION: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(now()));
+
+/// The files that a computer wants to have a copy of, by the folder of its conversations; until the program ends.
+static WANTED: Mutex<BTreeMap<PathBuf, BTreeSet<(u64, String)>>> = Mutex::new(BTreeMap::new());
+
+fn wanted() -> MutexGuard<'static, BTreeMap<PathBuf, BTreeSet<(u64, String)>>> {
+    WANTED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Clone)]
 pub struct History {
@@ -118,7 +128,7 @@ impl History {
         let picture = |name: &Value| {
             let name = name.as_str()?;
             match std::fs::read(self.picture(id, name)) {
-                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) if e.kind() == ErrorKind::NotFound => Some(Ok(Picture::missing(name))),
                 Err(e) => Some(Err(format!("{name}: {e}"))),
                 Ok(data) => Some(Picture::saved(name, data)),
             }
@@ -130,7 +140,7 @@ impl History {
             let poster = m["poster"].as_str().filter(|p| parse_name(&format!("{id}-{p}")).is_some()).map(String::from);
             let is_picture = name.ends_with(".png") || name.ends_with(".jpg");
             let picture = match picture(&if is_picture { json!(name) } else { json!(poster) }).transpose() {
-                Ok(picture) => picture,
+                Ok(picture) => picture.filter(|p| is_picture || !p.is_missing()),
                 Err(e) => return Some(Err(e)),
             };
             let missing = !self.picture(id, name).exists();
@@ -168,9 +178,45 @@ impl History {
         files.filter_map(|f| parse_name(f.file_name().to_str()?).filter(|n| n.0 == id)?.1.map(Into::into)).collect()
     }
 
-    /// Files have come for a conversation that has not changed.
-    pub fn files_came(&self) {
+    /// The user wants this file here, and the frame that belongs to it. The next exchange brings it: see sync.rs.
+    pub fn want(&self, id: u64, name: &str) {
+        let Ok(chat) = self.read(id) else { return };
+        let all = pictures_of(&chat);
+        if !all.iter().any(|n| n == name) {
+            return;
+        }
+        let made = chat["messages"].as_array().into_iter().flatten().flat_map(|m| m["made"].as_array().into_iter().flatten());
+        let poster = made.filter(|f| f["name"] == name).find_map(|f| f["poster"].as_str());
+        for name in poster.into_iter().chain([name]) {
+            if parse_name(&format!("{id}-{name}")).is_some() && !self.take_from_another(id, name) && wanted().entry(self.folder.clone()).or_default().insert((id, name.into())) {
+                changed();
+            }
+        }
+    }
+
+    /// The names of the files of a conversation that are wanted here.
+    pub fn wanted(&self, id: u64) -> Vec<String> {
+        wanted().get(&self.folder).into_iter().flatten().filter(|w| w.0 == id).map(|w| w.1.clone()).collect()
+    }
+
+    /// Is the file here? A conversation that split in two may have it under its other number.
+    pub fn take_from_another(&self, id: u64, name: &str) -> bool {
+        let file = self.picture(id, name);
+        if file.exists() {
+            return true;
+        }
+        let ending = format!("-{name}");
+        let other = |f: &std::fs::DirEntry| f.file_name().to_str().is_some_and(|n| n.ends_with(&ending) && parse_name(n).is_some());
+        let other = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().find(other);
+        other.is_some_and(|f| copy_whole(&f.path(), &file).is_ok())
+    }
+
+    /// A file that was asked for.
+    pub fn receive(&self, id: u64, name: &str, data: &[u8]) -> Result<(), String> {
+        self.write_picture(id, name, data)?;
+        wanted().entry(self.folder.clone()).or_default().remove(&(id, name.into()));
         changed();
+        Ok(())
     }
 
     /// As it is on the disk.
@@ -229,11 +275,11 @@ impl History {
         let id = if current.is_some() && current != seen { self.new_id() } else { id };
         let title = messages.first().and_then(|m| m.text.lines().next()).unwrap_or("Картинка");
         let title: String = title.chars().take(TITLE).collect();
-        for picture in messages.iter().flat_map(|m| &m.pictures) {
+        for picture in messages.iter().flat_map(|m| &m.pictures).filter(|p| !p.is_missing()) {
             self.write_picture(id, &picture.name, &picture.data)?;
         }
         for made in messages.iter().flat_map(|m| &m.made) {
-            if let Some(picture) = &made.picture {
+            if let Some(picture) = made.picture.as_ref().filter(|p| !p.is_missing()) {
                 self.write_picture(id, &picture.name, &picture.data)?;
             }
             if let Some(data) = &made.data {
@@ -277,6 +323,13 @@ impl History {
             current => self.write(id, &json!({ "deleted": true, "updated": self.next_version(current) })),
         }
     }
+}
+
+/// Never a half of a file under its name.
+fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    let new = to.with_extension("copy");
+    std::fs::copy(from, &new)?;
+    std::fs::rename(&new, to)
 }
 
 /// "5 мин назад"

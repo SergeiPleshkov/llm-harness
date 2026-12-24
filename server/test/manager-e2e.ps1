@@ -229,11 +229,21 @@ try {
   Wait-For 'it opens again' { (Get-ChatText) -match 'answer' } 5
   Assert-Chats 1
   Push-Chat 'История'
-  $chat = '{"title":"from the Mac","updated":1798035007668,"messages":[{"role":"user","content":"from the Mac"},{"role":"assistant","content":"an answer there"}]}'
+  $chat = '{"title":"from the Mac","updated":1798035007668,"messages":[{"role":"user","content":"from the Mac"},{"role":"assistant","content":"an answer there","made":[{"name":"1798035007000.mp4","tool":"make_video","arguments":{"seconds":5}}]}]}'
   Invoke-WebRequest "$u/chats/77.json?was=0" -Method Post -Body $chat -Headers $auth -UseBasicParsing -TimeoutSec 30 | Out-Null
   Wait-For 'a conversation of a client appears in the open history' { (Get-ChatText) -match 'from the Mac' } 5
   Push-Chat 'from the Mac'
   Wait-For 'and opens' { (Get-ChatText) -match 'an answer there' } 5
+
+  # Its video stays there until it is asked for here.
+  function Get-Wanted { Invoke-RestMethod "$u/chats" -Headers $auth -TimeoutSec 30 | ForEach-Object { $_ } | Where-Object { $_.id -eq 77 } | ForEach-Object { $_.wanted } }
+  Wait-For 'the video is on the other computer' { (Get-ChatText) -match 'Видео, 5 с на другом компьютере' } 5
+  if (Get-Wanted) { throw 'the video is wanted before anybody asks' }
+  Save-Shot 'chat-elsewhere' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  Push-Chat 'Скачать'
+  Wait-For 'the client is asked for the video' { (Get-ChatText) -match 'Жду' -and (Get-Wanted) -eq '1798035007000.mp4' } 5
+  Invoke-WebRequest "$u/chats/77-1798035007000.mp4" -Method Post -Body 'film' -Headers $auth -UseBasicParsing -TimeoutSec 30 | Out-Null
+  Wait-For 'the copy is here' { (Get-ChatText) -notmatch 'на другом компьютере' -and -not (Get-Wanted) -and (Get-Content (Join-Path $HOME '.llm-harness\chats\77-1798035007000.mp4')) -eq 'film' } 5
 
   Stop-Process -Id $manager.Id -Force
   Wait-For 'llama-swap dies with the manager' { -not (Get-Process stub -ErrorAction SilentlyContinue) } 5

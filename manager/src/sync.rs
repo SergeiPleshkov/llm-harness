@@ -1,8 +1,9 @@
 //! One history for all computers: the server has it, a client keeps a copy, so that old conversations can be read while the
-//! server is off. `run` exchanges what has changed on either side since the last time. What was last the same on both is
+//! server is off. Only the conversations are the same everywhere: their pictures, videos and 3D models go to another computer
+//! when its user asks for them there. `run` exchanges what has changed on either side since the last time. What was last the same on both is
 //! in chats/sync.json, so the clocks of the computers do not matter.
 
-use crate::history::{History, pictures_of, version_of};
+use crate::history::{History, version_of};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -51,7 +52,7 @@ pub fn run(history: &History, folder: &Path, ask: Ask) -> Result<bool, String> {
         let side = remote.and_then(|c| Some((version_of(c)?, c["deleted"] == true)));
         let local = here.get(&id).copied();
         let done = match step(local, side, last.get(&id.to_string()).and_then(Value::as_u64)) {
-            Step::Nothing => fetch(history, id, remote, ask).map(|()| local.filter(|_| side.is_some()).map(|l| l.0)),
+            Step::Nothing => Ok(local.filter(|_| side.is_some()).map(|l| l.0)),
             Step::Push => push(history, id, remote, ask),
             Step::Pull => pull(history, id, local.map(|l| l.0), ask),
             Step::PullBeside => history.copy(id).and_then(|new| {
@@ -59,6 +60,7 @@ pub fn run(history: &History, folder: &Path, ask: Ask) -> Result<bool, String> {
                 pull(history, id, local.map(|l| l.0), ask)
             }),
         };
+        let done = done.and_then(|version| files(history, id, remote, ask).map(|()| version));
         match done {
             Ok(Some(version)) => drop(last.insert(id.to_string(), json!(version))),
             // Changed in the meantime: the next time.
@@ -82,13 +84,6 @@ fn expect((status, body): (u16, Vec<u8>)) -> Result<Vec<u8>, String> {
 /// The version that both sides have now; None: the server's one has changed in the meantime.
 fn push(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result<Option<u64>, String> {
     let chat = history.read(id)?;
-    let there: Vec<_> = remote.and_then(|c| c["pictures"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
-    for name in pictures_of(&chat).iter().filter(|n| !there.contains(&n.as_str())) {
-        // One that is gone here is left out by the window too.
-        if let Ok(data) = std::fs::read(history.picture(id, name)) {
-            expect(ask("POST", &format!("/chats/{id}-{name}"), &data)?)?;
-        }
-    }
     let was = remote.and_then(version_of).unwrap_or_default();
     match ask("POST", &format!("/chats/{id}.json?was={was}"), chat.to_string().as_bytes())? {
         (409, _) => Ok(None),
@@ -96,27 +91,21 @@ fn push(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result<
     }
 }
 
-/// Files that the same conversation has there and not here: a version that did not know them has copied it.
-fn fetch(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result<(), String> {
-    let there: Vec<_> = remote.and_then(|c| c["pictures"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
-    if there.is_empty() {
-        return Ok(());
-    }
-    let here = history.pictures(id);
-    if there.iter().all(|name| here.iter().any(|h| h == name)) {
-        return Ok(());
-    }
-    let mut came = false;
-    for name in pictures_of(&history.read(id)?).iter().filter(|n| there.contains(&n.as_str()) && !here.contains(n)) {
+/// The files that the user of either computer has asked for. One that is not there now may come later: the server then
+/// asks the other computers for it.
+fn files(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result<(), String> {
+    let Some(remote) = remote else { return Ok(()) };
+    for name in remote["wanted"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         if crate::history::parse_name(&format!("{id}-{name}")).is_some()
-            && let (200, data) = ask("GET", &format!("/chats/{id}-{name}"), b"")?
+            && let Ok(data) = std::fs::read(history.picture(id, name))
         {
-            history.write_picture(id, name, &data)?;
-            came = true;
+            ask("POST", &format!("/chats/{id}-{name}"), &data)?;
         }
     }
-    if came {
-        history.files_came();
+    for name in history.wanted(id) {
+        if let (200, data) = ask("GET", &format!("/chats/{id}-{name}"), b"")? {
+            history.receive(id, &name, &data)?;
+        }
     }
     Ok(())
 }
@@ -124,16 +113,6 @@ fn fetch(history: &History, id: u64, remote: Option<&Value>, ask: Ask) -> Result
 /// None: the one here has changed in the meantime.
 fn pull(history: &History, id: u64, was: Option<u64>, ask: Ask) -> Result<Option<u64>, String> {
     let chat: Value = serde_json::from_slice(&expect(ask("GET", &format!("/chats/{id}.json"), b"")?)?).map_err(|e| e.to_string())?;
-    let here = history.pictures(id);
-    for name in pictures_of(&chat).iter().filter(|n| !here.contains(n)) {
-        if crate::history::parse_name(&format!("{id}-{name}")).is_none() {
-            continue;
-        }
-        match ask("GET", &format!("/chats/{id}-{name}"), b"")? {
-            (404, _) => {}
-            answer => history.write_picture(id, name, &expect(answer)?)?,
-        }
-    }
     Ok(if history.put(id, &chat, was)? { version_of(&chat) } else { None })
 }
 
@@ -181,26 +160,47 @@ mod tests {
         let (_, pc_seen) = pc.save(2, &[message("с ПК")], None).unwrap();
         assert_eq!(sync(), Ok(true));
         same();
-        let there = pc.load(1).unwrap();
-        assert!(there[0].pictures.len() == 2 && there[0].pictures[0].data == big.pictures[0].data);
-        assert_eq!(std::fs::read(pc.picture(1, &there[0].made[0].name)).unwrap(), b"film");
         assert_eq!(texts(&mac, 2), ["с ПК"]);
 
-        // The Mac got it from a version that did not know videos. Going on there must not delete the video on the PC.
-        let film = &there[0].made[0];
-        for name in [&film.name, film.poster.as_ref().unwrap()] {
-            std::fs::remove_file(mac.picture(1, name)).unwrap();
-        }
-        let mut talk = mac.load(1).unwrap();
-        assert!(talk[0].made[0].missing && talk[0].made[0].poster == film.poster);
+        // Files stay where they are, and going on elsewhere does not delete them.
+        let there = pc.load(1).unwrap();
+        let film = there[0].made[0].clone();
+        assert!(pc.pictures(1).is_empty() && film.missing && film.picture.is_none() && there[0].pictures.len() == 2 && there[0].pictures[0].is_missing());
+        let mut talk = there;
         talk.push(message("ещё"));
-        let (_, mac_seen) = mac.save(1, &talk, Some(mac_seen)).unwrap();
+        pc.save(1, &talk, Some(mac_seen)).unwrap();
         assert_eq!(sync(), Ok(true));
-        assert_eq!(std::fs::read(pc.picture(1, &film.name)).unwrap(), b"film");
-        // The next exchange brings it.
+        assert!(mac.pictures(1).len() == 4 && mac.load(1).unwrap().len() == 2 && pc.pictures(1).is_empty());
+
+        // The PC asks for a file of the Mac.
+        pc.want(1, &film.name);
+        pc.want(1, "9.mp4"); // of no conversation
+        assert_eq!(pc.wanted(1), [film.poster.clone().unwrap(), film.name.clone()]);
         assert_eq!(sync(), Ok(true));
-        let talk = mac.load(1).unwrap();
-        assert!(!talk[0].made[0].missing && talk[0].made[0].picture.is_some());
+        assert!(pc.wanted(1).is_empty() && pc.pictures(1).len() == 2);
+        let came = &pc.load(1).unwrap()[0].made[0];
+        assert!(!came.missing && came.picture.is_some() && std::fs::read(pc.picture(1, &film.name)).unwrap() == b"film");
+
+        // And the Mac for one of the PC.
+        let mut drawing = message("с ПК");
+        drawing.pictures = vec![sample(7, 7)];
+        let name = drawing.pictures[0].name.clone();
+        let (_, pc_seen) = pc.save(2, std::slice::from_ref(&drawing), Some(pc_seen)).unwrap();
+        assert_eq!(sync(), Ok(true));
+        assert!(mac.load(2).unwrap()[0].pictures[0].is_missing());
+        mac.want(2, &name);
+        assert_eq!(sync(), Ok(true));
+        assert!(mac.wanted(2).is_empty() && mac.load(2).unwrap()[0].pictures[0].data == drawing.pictures[0].data);
+        // A third computer has it: the server asks for it.
+        std::fs::remove_file(mac.picture(2, &name)).unwrap();
+        std::fs::remove_file(pc.picture(2, &name)).unwrap();
+        mac.want(2, &name);
+        assert_eq!(sync(), Ok(true));
+        assert_eq!((mac.wanted(2), pc.wanted(2)), (vec![name.clone()], vec![name.clone()]));
+        pc.receive(2, &name, b"x").unwrap();
+        assert_eq!(sync(), Ok(true));
+        assert_eq!(std::fs::read(mac.picture(2, &name)).unwrap(), b"x");
+        let mac_seen = pc.version(1).unwrap();
 
         // It goes on on either side.
         pc.save(1, &[message("дальше")], Some(mac_seen)).unwrap();

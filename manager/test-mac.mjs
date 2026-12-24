@@ -22,6 +22,7 @@ const actions = [];
 // What the desktop has of the chat: a conversation from before.
 const chats = new Map([['5.json', '{"title":"from the PC","updated":1798035007668,"messages":[{"role":"user","content":"from the PC"}]}']]);
 let revision = 1;
+const wanted = new Set(); // files that the desktop has asked for: "7-1.png"
 const state = () => game ? JSON.stringify({ state: 'game', title: 'Идёт игра', text: '', button: '', note: '', listTitle: '', rows: [] }) : JSON.stringify({ state: paused ? 'paused' : 'ready', title: paused ? 'Пауза' : 'Работает', text: 'Qwen4-35B-A3B, 228 токенов/с\nВидеопамять: 29 из 32 ГБ',
   button: paused ? 'Вернуть модели' : 'Освободить видеокарту', note: '', listTitle: 'Задачи', rows });
 const server = http.createServer(async (req, res) => {
@@ -35,12 +36,14 @@ const server = http.createServer(async (req, res) => {
   if (req.url.startsWith('/state')) { if (req.url.endsWith('?open')) opened++; return answer(200, `{"chats":${revision},${state().slice(1)}`); }
   if (req.url === '/chats') return answer(200, JSON.stringify([...chats].filter(([f]) => f.endsWith('.json')).map(([f, text]) => {
     const { updated, deleted } = JSON.parse(text);
-    return { id: parseInt(f), updated, deleted: !!deleted, pictures: [...chats.keys()].filter((p) => p.startsWith(`${parseInt(f)}-`)).map((p) => p.slice(p.indexOf('-') + 1)) };
+    const names = (files) => [...files].filter((p) => p.startsWith(`${parseInt(f)}-`)).map((p) => p.slice(p.indexOf('-') + 1));
+    return { id: parseInt(f), updated, deleted: !!deleted, pictures: names(chats.keys()), wanted: names(wanted) };
   })));
   if (req.url.startsWith('/chats/')) {
     const file = req.url.slice(7).split('?')[0];
     if (req.method === 'GET') return chats.has(file) ? answer(200, chats.get(file)) : answer(404);
     chats.set(file, bytes);
+    wanted.delete(file);
     revision++;
     return answer(204);
   }
@@ -221,14 +224,26 @@ try {
   shot('11-chat-picture');
   type('third');
   await waitFor('a picture from the clipboard goes with a question', () => /^data:image\/(png|jpeg);base64,/.test(questions[2]?.[1]?.image_url?.url) && questions[2][2].text === 'third', 8);
-  await waitFor('the desktop gets the conversation with the picture', () => {
-    const sent = [...chats].find(([, text]) => text.includes('"third"'));
-    const picture = sent && JSON.parse(sent[1]).messages[4].pictures[0];
-    return picture && fs.readFileSync(path.join(home, 'chats', `${parseInt(sent[0])}-${picture}`)).equals(chats.get(`${parseInt(sent[0])}-${picture}`));
-  }, 10);
+  // The conversation goes to the desktop at once, a file only when the desktop asks for it.
+  const files = () => [...chats.keys()].filter((f) => !f.endsWith('.json'));
+  const ask = async (what, find) => {
+    let file;
+    await waitFor(`the desktop gets the conversation with ${what}`, () => {
+      const sent = [...chats].find(([, text]) => text.includes('"third"'));
+      const name = sent && find(JSON.parse(sent[1]).messages);
+      return name && (file = `${parseInt(sent[0])}-${name}`);
+    }, 10);
+    await sleep(3000);
+    if (files().includes(file)) throw new Error(`${what} went to the desktop unasked`);
+    wanted.add(file);
+    revision++;
+    await waitFor(`${what} comes when the desktop asks for it`, () => chats.get(file)?.equals(fs.readFileSync(path.join(home, 'chats', file))), 10);
+  };
+  await ask('the picture', (messages) => messages[4]?.pictures?.[0]);
   await sleep(1500);
   type('film');
-  await waitFor('a video is made, and the desktop gets it', () => made[0]?.kind === 'video' && [...chats].some(([file, data]) => file.endsWith('.mp4') && data.toString() === 'film'), 10);
+  await waitFor('a video is made', () => made[0]?.kind === 'video', 10);
+  await ask('the video', (messages) => messages.at(-1).made?.[0].name);
   await sleep(1000);
   shot('12-chat-video');
   spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });

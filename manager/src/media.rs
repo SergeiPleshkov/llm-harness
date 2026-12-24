@@ -27,7 +27,7 @@ pub struct Made {
     pub picture: Option<Picture>,
     /// The name of that picture, where it is another file.
     pub poster: Option<String>,
-    /// This computer does not have the file yet. It stays in the conversation, or the others would delete theirs.
+    /// The file is on another computer. It stays in the conversation, or the others would delete theirs.
     pub missing: bool,
 }
 
@@ -42,12 +42,11 @@ impl Made {
 
     /// Under the file in the window.
     pub fn title(&self) -> String {
-        let kind = match self.name.rsplit('.').next() {
+        match self.name.rsplit('.').next() {
             Some("mp4") => format!("Видео, {} с", seconds(&self.arguments)),
             Some("glb") => "3D-модель".into(),
             _ => "Картинка".into(),
-        };
-        if self.missing { format!("{kind}, ещё не на этом компьютере") } else { kind }
+        }
     }
 }
 
@@ -143,12 +142,16 @@ pub fn plan(tool: &str, arguments: &Value, pictures: &[Picture]) -> Result<Plan,
     let needed = |key: &str| words(key).map(|t| t.replace(['«', '»', '“', '”', '„'], "\"")).ok_or_else(|| format!("`{key}` is missing"));
     let find = |value: &Value| {
         let index = number(value).filter(|n| *n >= 1.0).map(|n| n as usize - 1);
-        index.and_then(|i| pictures.get(i)).cloned().ok_or_else(|| match pictures.len() {
+        let found = index.and_then(|i| pictures.get(i)).ok_or_else(|| match pictures.len() {
             0 => "there is no picture in the conversation".to_owned(),
             n => format!("there is no Picture {value}, only 1 to {n}"),
-        })
+        })?;
+        if found.is_missing() {
+            return Err(format!("Picture {value} is on another computer. Ask the user to press «Скачать» under it, and do not call the tool again now"));
+        }
+        Ok(found.clone())
     };
-    let latest = || pictures.last().cloned().ok_or("there is no picture in the conversation");
+    let latest = || find(&json!(pictures.len()));
     let size = |wide: [u32; 2], square: u32| match arguments["shape"].as_str() {
         Some("wide") => wide,
         Some("tall") => [wide[1], wide[0]],
@@ -265,6 +268,7 @@ pub mod tests {
             assert!(plan(tool, arguments.clone()).is_err(), "{tool} {arguments}");
         }
         assert!(super::plan("make_3d_model", &json!({}), &[]).is_err());
+        assert!(super::plan("edit_picture", &json!({ "change": "x" }), &[Picture::missing("1.png")]).unwrap_err().contains("another computer"));
         assert_eq!(body(&json!({ "kind": "3d" }), &pictures)["images"].as_array().unwrap().len(), 2);
     }
 

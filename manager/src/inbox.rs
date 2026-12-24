@@ -184,16 +184,23 @@ impl Server {
         let mut words = request.line.split(' ');
         let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
         if (method, path) == ("GET", "/chats") {
-            let chat = |e: history::Entry| json!({ "id": e.id, "updated": e.updated, "deleted": e.deleted, "pictures": self.history.pictures(e.id) });
+            let chat = |e: history::Entry| json!({ "id": e.id, "updated": e.updated, "deleted": e.deleted, "pictures": self.history.pictures(e.id), "wanted": self.history.wanted(e.id) });
             return ("200 OK", self.history.all().into_iter().map(chat).collect::<Value>().to_string().into());
         }
         let (file, was) = path.trim_start_matches("/chats/").split_once("?was=").unwrap_or((path.trim_start_matches("/chats/"), "0"));
         let answer = match (method, history::parse_name(file)) {
             ("GET", Some((id, None))) => self.history.read(id).map(|chat| ("200 OK", chat.to_string().into())),
+            ("GET", Some((id, Some(picture)))) if !self.history.take_from_another(id, picture) => {
+                self.history.want(id, picture); // another client may have it
+                Err(String::new())
+            }
             ("GET", Some((id, Some(picture)))) => std::fs::read(self.history.picture(id, picture)).map(|data| ("200 OK", data)).map_err(|e| e.to_string()),
             ("POST", Some((id, Some(picture)))) => {
-                return match self.history.write_picture(id, picture, &request.body) {
-                    Ok(()) => ("204 No Content", Vec::new()),
+                return match self.history.receive(id, picture, &request.body) {
+                    Ok(()) => {
+                        crate::with_ui(crate::Ui::chats_changed);
+                        ("204 No Content", Vec::new())
+                    }
                     Err(_) => ("500 Internal Server Error", Vec::new()),
                 };
             }
