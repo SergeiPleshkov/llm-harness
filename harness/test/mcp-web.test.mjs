@@ -27,6 +27,9 @@ const DDG_HTML = `<div id="links" class="results">
 </div>
 </div>`;
 
+const FEED = `<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><title>Bing: x</title><link>http://www.bing.com/search</link>
+<item><title>Tom &amp;amp; Jerry</title><link>https://example.net/a?b=1&amp;c=2</link><description>About &lt;b&gt;both&lt;/b&gt;</description></item></channel></rss>`;
+
 const PAGE = `<html><head><title>Test &mdash; page</title><style>.x{}</style></head><body>
 <nav><a href="/">Home</a></nav>
 <main>
@@ -49,9 +52,15 @@ const server = http.createServer((req, res) => {
     req.on('data', (d) => { body += d; });
     return req.on('end', () => {
       server.lastSearch = new URLSearchParams(body).get('q');
+      if (server.lastSearch === 'too many') { server.refusals = (server.refusals ?? 0) + 1; res.writeHead(202); return res.end('challenge'); }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(DDG_HTML);
     });
+  }
+  if (req.url.startsWith('/feed?')) {
+    if (server.noFeed) { res.writeHead(429); return res.end(); }
+    res.writeHead(200, { 'content-type': 'text/xml; charset=utf-8' });
+    return res.end(FEED);
   }
   if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(PAGE); }
   if (req.url === '/moved') { res.writeHead(302, { location: '/page' }); return res.end(); }
@@ -66,6 +75,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 process.env.WEB_MCP_SEARCH_URL = `${base}/search`;
+process.env.WEB_MCP_BING_URL = `${base}/feed`;
 const web = await import('../../server/mcp/web.mjs');
 after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
@@ -100,9 +110,18 @@ test('parseSearchResults resolves redirect links and skips ads', () => {
 test('search posts the query and numbers the results', async () => {
   const out = await web.search({ query: 'тест query' });
   assert.equal(server.lastSearch, 'тест query');
-  assert.match(out, /^Search results for "тест query" \(searched \d{4}-\d\d-\d\d\):/);
+  assert.match(out, /^Search results for "тест query" \(DuckDuckGo, \d{4}-\d\d-\d\d\):/);
   assert.match(out, /1\. First & best\n {3}https:\/\/example\.org\/a\n {3}Snippet with bold text/);
   assert.match(out, /2\. Second\n {3}https:\/\/example\.com\/b\?x=1/);
+});
+
+test('another engine answers while one refuses', async () => {
+  const expected = /\(Bing, .*\):\n\n1\. Tom & Jerry\n {3}https:\/\/example\.net\/a\?b=1&c=2\n {3}About both$/;
+  assert.match(await web.search({ query: 'too many' }), expected);
+  assert.match(await web.search({ query: 'too many' }), expected);
+  assert.equal(server.refusals, 1); // it is left alone for a while
+  server.noFeed = true;
+  await assert.rejects(web.search({ query: 'too many' }), /no search engine answers now .*Do not search again/);
 });
 
 test('fetchPage follows redirects, decodes gzip and charsets, pages long text', async () => {

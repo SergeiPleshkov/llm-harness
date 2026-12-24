@@ -6,6 +6,11 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+- The chat has settings of its own, apart from those for code: a calmer sampling, a prompt that asks for one language and for
+  checked facts, and an adapter that keeps Chinese, Korean and English words out of Russian answers. Code is still written by
+  the unchanged model. An older server needs three lines in its `server.json`: see README.
+- The chat searches the web and reads pages before it answers questions about facts, and shows what it is doing.
+- Switches in the chat: how much the model thinks (off, normal, deep) and whether it may use the web. Each computer keeps its own.
 - The text cursor in the empty chat field no longer stands on top of the word "Сообщение".
 
 ## 1.6.0 - 2026-12-23

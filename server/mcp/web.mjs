@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // web: MCP server (stdio, NDJSON) that gives the local model internet access in the llama-server web UI.
 // llama-server spawns it from --mcp-servers-config and names the tools after the server key: web_search, web_fetch.
-//   search  DuckDuckGo results (title, url, snippet), no API key
+//   search  DuckDuckGo results (title, url, snippet), Bing's while DuckDuckGo refuses; no API key
 //   fetch   a public web page as plain text. Localhost, private-network and Tailscale addresses are refused,
 //           for literal IPs, after every redirect and at connect time, so the model cannot reach this PC or the LAN.
 // Self-contained (Node 18+, no dependencies). stdout is the protocol channel; WEB_MCP_LOG=<file> appends a JSONL log.
@@ -15,6 +15,7 @@ import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 const SEARCH_URL = process.env.WEB_MCP_SEARCH_URL || 'https://html.duckduckgo.com/html/';
+const BING_URL = process.env.WEB_MCP_BING_URL || 'https://www.bing.com/search';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 const TIMEOUT_MS = 20000;
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -25,7 +26,7 @@ const MAX_CHARS = 60000;
 export const TOOLS = [
   {
     name: 'search',
-    description: 'Search the web with DuckDuckGo. Returns titles, URLs and snippets; read a result with the fetch tool.',
+    description: 'Search the web. Returns titles, URLs and snippets; read a result with the fetch tool.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -207,23 +208,58 @@ export function parseSearchResults(html, max = 8) {
   return out;
 }
 
-export async function search({ query, max_results: max = 8 } = {}) {
-  if (!query || typeof query !== 'string') throw new Error('query is required');
-  const n = Math.min(Math.max(Number(max) || 8, 1), 10);
+async function duckduckgo(query, n) {
   const r = await request(SEARCH_URL, {
     method: 'POST', allowPrivate: true, body: new URLSearchParams({ q: query }).toString(),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
   });
-  if (r.location) throw new Error('DuckDuckGo redirected the query; try again later');
+  if (r.location) throw new Error('redirected the query');
   const html = decodeBody(r.body, r.headers['content-type']);
   const results = parseSearchResults(html, n);
-  if (!results.length && (r.status !== 200 || /anomaly|captcha|challenge/i.test(html))) {
-    throw new Error(`DuckDuckGo refused the query (HTTP ${r.status}, bot check); try again in a minute`);
-  }
+  if (!results.length && (r.status !== 200 || /anomaly|captcha|challenge/i.test(html))) throw new Error(`HTTP ${r.status}, bot check`);
+  return results;
+}
+
+// Bing gives the results of a search as a feed.
+export function parseFeed(xml, max = 8) {
+  const field = (item, name) => inline(decodeEntities(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(item)?.[1].replace(/^<!\[CDATA\[|\]\]>$/g, '') || ''));
+  return xml.split('<item>').slice(1).map((item) => ({ title: field(item, 'title'), url: field(item, 'link'), snippet: field(item, 'description') }))
+    .filter((r) => /^https?:/.test(r.url)).slice(0, max);
+}
+
+async function bing(query, n) {
+  const r = await get(`${BING_URL}?${new URLSearchParams({ q: query, format: 'rss', count: String(n) })}`, { allowPrivate: true });
+  const xml = decodeBody(r.body, r.headers['content-type']);
+  if (r.status !== 200 || !xml.includes('<channel>')) throw new Error(`HTTP ${r.status}, no feed`);
+  return parseFeed(xml, n);
+}
+
+// The next engine answers when one refuses. DuckDuckGo refuses for minutes after a few searches in a row, and asking on
+// only makes it longer.
+const ENGINES = [{ name: 'DuckDuckGo', find: duckduckgo, restUntil: 0 }, { name: 'Bing', find: bing, restUntil: 0 }];
+const REST_MS = 10 * 60000;
+
+export async function search({ query, max_results: max = 8 } = {}) {
+  if (!query || typeof query !== 'string') throw new Error('query is required');
+  const n = Math.min(Math.max(Number(max) || 8, 1), 10);
   const today = new Date().toISOString().slice(0, 10);
-  if (!results.length) return `No results for "${query}" (searched ${today}).`;
-  return `Search results for "${query}" (searched ${today}):\n\n`
-    + results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}${x.snippet ? `\n   ${x.snippet}` : ''}`).join('\n\n');
+  const refused = [];
+  let answered = false;
+  for (const engine of ENGINES) {
+    if (Date.now() < engine.restUntil) { refused.push(`${engine.name}: resting after a refusal`); continue; }
+    try {
+      const results = await engine.find(query, n);
+      answered = true;
+      if (!results.length) continue;
+      return `Search results for "${query}" (${engine.name}, ${today}):\n\n`
+        + results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}${x.snippet ? `\n   ${x.snippet}` : ''}`).join('\n\n');
+    } catch (e) {
+      engine.restUntil = Date.now() + REST_MS;
+      refused.push(`${engine.name}: ${e.message}`);
+    }
+  }
+  if (answered) return `No results for "${query}" (searched ${today}).`;
+  throw new Error(`no search engine answers now (${refused.join('; ')}). Do not search again: open a page whose address you know, or answer without the web and say so`);
 }
 
 export async function fetchPage({ url, offset = 0, max_chars: maxChars = DEFAULT_CHARS } = {}, { allowPrivate = false } = {}) {
