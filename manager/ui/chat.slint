@@ -1,12 +1,15 @@
 import { ScrollView } from "std-widgets.slint";
 
-export enum RowKind { question, text, heading, code, wait, error, copy, picture }
+export enum RowKind { question, text, heading, code, wait, error, copy, picture, made }
 export struct ChatRow {
     kind: RowKind,
     text: styled-text,
     // Without markup: a question, code, or the whole answer for `copy`.
     plain: string,
     picture: image,
+    // Of `made`: what the model has made for the user.
+    file: string,
+    video: bool,
 }
 
 export struct HistoryRow { id: string, title: string, when: string }
@@ -48,6 +51,8 @@ component Item inherits VerticalLayout {
     callback copy(string);
     callback retry();
     callback open-link(string);
+    callback open-file(string);
+    callback save-file(string);
 
     if root.item.kind == RowKind.question: HorizontalLayout {
         padding-top: 10px;
@@ -73,6 +78,46 @@ component Item inherits VerticalLayout {
             height: self.source.height * self.scale * 1px;
             accessible-role: image;
             accessible-label: "Картинка";
+        }
+    }
+    if root.item.kind == RowKind.made: VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                property <bool> shown: root.item.picture.width > 0;
+                property <float> scale: min(1, 340 / max(1, max(root.item.picture.width, root.item.picture.height)));
+                width: self.shown ? root.item.picture.width * self.scale * 1px : 220px;
+                height: self.shown ? root.item.picture.height * self.scale * 1px : 110px;
+                background: #121C2D;
+                accessible-role: button;
+                accessible-label: "Открыть: " + root.item.plain;
+                accessible-action-default => { root.open-file(root.item.file); }
+                Image { width: 100%; height: 100%; source: root.item.picture; accessible-role: none; }
+                open := TouchArea { mouse-cursor: pointer; clicked => { root.open-file(root.item.file); } }
+                if root.item.video: Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    border-radius: 26px;
+                    background: open.has-hover ? #2563A8 : #0B1220C0;
+                    Path {
+                        x: 19px;
+                        y: 15px;
+                        width: 18px;
+                        height: 22px;
+                        viewbox-width: 18;
+                        viewbox-height: 22;
+                        fill: white;
+                        commands: "M 0 0 L 18 11 L 0 22 Z";
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 14px;
+            Text { text: root.item.plain; color: #91A8C4; font-size: 12px; }
+            Link { text: "Сохранить в «Загрузки»"; clicked => { root.save-file(root.item.file); } }
         }
     }
     if root.item.kind == RowKind.text: StyledText {
@@ -160,6 +205,8 @@ export component ChatWindow inherits Window {
     callback clear();
     callback retry();
     callback open-link(string);
+    callback open-file(string);
+    callback save-file(string);
     in property <[HistoryRow]> history;
     in-out property <bool> show-history;
     callback read-history();
@@ -269,6 +316,8 @@ export component ChatWindow inherits Window {
                         copy(text) => { root.copy(text); }
                         retry => { root.retry(); }
                         open-link(url) => { root.open-link(url); }
+                        open-file(file) => { root.open-file(file); }
+                        save-file(file) => { root.save-file(file); }
                     }
                 }
             }

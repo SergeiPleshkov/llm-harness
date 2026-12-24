@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 const MAX_HEAD: u64 = 8192;
 const MAX_BODY: usize = 4096;
-/// A conversation or a picture of it.
-const MAX_CHAT: usize = 30_000_000;
-const CHAT_TIMEOUT: Duration = Duration::from_secs(60);
+/// A conversation or a file of it: 3D models are the biggest.
+const MAX_CHAT: usize = crate::client::LARGEST;
+const CHAT_TIMEOUT: Duration = crate::client::TRANSFER;
 const MAX_CLIENTS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// A laptop asks every second or two; one that stopped asking has given up.

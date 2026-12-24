@@ -56,6 +56,21 @@ static class StubSwap
             c.Response.Close();
             return;
         }
+        if (path == "/v1/models")
+        {
+            byte[] models = Encoding.UTF8.GetBytes("{\"data\":[{\"id\":\"heavy\"},{\"id\":\"media\"}]}");
+            c.Response.OutputStream.Write(models, 0, models.Length);
+            c.Response.Close();
+            return;
+        }
+        if (path == "/upstream/media/generate")
+        {
+            lock (gate) File.AppendAllText(log, "video\n");
+            byte[] made = Encoding.UTF8.GetBytes("{\"status\":\"accepted\"}\n{\"files\":[{\"name\":\"video_1.mp4\",\"data\":\"ZmlsbQ==\"}]}\n");
+            c.Response.OutputStream.Write(made, 0, made.Length);
+            c.Response.Close();
+            return;
+        }
         if (path == "/v1/chat/completions")
         {
             string question = new StreamReader(c.Request.InputStream, Encoding.UTF8).ReadToEnd();
@@ -63,11 +78,13 @@ static class StubSwap
             if (paused) { c.Response.StatusCode = 503; c.Response.Close(); return; }
             string text = question.Contains("\u0432\u0442\u043e\u0440\u043e\u0439") ? "second answer" : "**first** answer\\n```\\nlet a = 1;\\n```";
             string delta = "{\"content\":\"" + text + "\"}";
-            if (question.Contains("\u043f\u043e\u0438\u0449\u0438") && question.Contains("\"tools\""))   // a question that needs a search
+            if (question.Contains("\u043f\u043e\u0438\u0449\u0438") && question.Contains("web_search"))   // a question that needs a search
             {
                 delta = question.Contains("stub page") ? "{\"content\":\"found it\"}"
                     : "{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}}]}";
             }
+            if (question.Contains("\u0441\u043d\u0438\u043c\u0438"))   // a question that asks for a video
+                delta = "{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"make_video\",\"arguments\":\"{\\\"prompt\\\":\\\"a cat\\\"}\"}}]}";
             byte[] answer = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":" + delta + "}]}\n\ndata: [DONE]\n\n");
             c.Response.OutputStream.Write(answer, 0, answer.Length);
             c.Response.Close();

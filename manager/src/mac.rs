@@ -15,7 +15,7 @@ use slint::winit_030::winit::dpi::LogicalPosition;
 use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
 use slint::winit_030::winit::window::Theme;
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +67,19 @@ pub fn open(url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
+}
+
+/// With the program that the user has for such files; without one, as for 3D models, in its folder.
+pub fn open_file(file: PathBuf) {
+    std::thread::spawn(move || {
+        if !Command::new("/usr/bin/open").arg(&file).status().is_ok_and(|s| s.success()) {
+            show_file(&file);
+        }
+    });
+}
+
+pub fn show_file(file: &Path) {
+    let _ = Command::new("/usr/bin/open").arg("-R").arg(file).status();
 }
 
 // --- start at login -------------------------------------------------------------------------------------------------

@@ -142,7 +142,7 @@ mod tests {
         let ask = |method: &str, path: &str, body: &[u8]| crate::client::transfer("http://127.0.0.1:18095", "k", method, path, body);
         let sync = || run(&mac, &root.join("mac"), &ask);
         let texts = |h: &History, id| h.load(id).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>();
-        let message = |text: &str| Message { mine: true, text: text.into(), pictures: Vec::new() };
+        let message = |text: &str| Message { mine: true, text: text.into(), pictures: Vec::new(), made: Vec::new() };
         let same = || {
             let all = |h: &History| h.all().into_iter().map(|e| (e.id, e.updated, e.deleted)).collect::<BTreeSet<_>>();
             assert_eq!(all(&pc), all(&mac));
@@ -151,12 +151,14 @@ mod tests {
         // What each had before.
         let mut big = message("с картинкой");
         big.pictures = vec![sample(900, 900), sample(5, 5)];
+        big.made = vec![crate::media::tests::video()];
         let (_, mac_seen) = mac.save(1, std::slice::from_ref(&big), None).unwrap();
         let (_, pc_seen) = pc.save(2, &[message("с ПК")], None).unwrap();
         assert_eq!(sync(), Ok(true));
         same();
         let there = pc.load(1).unwrap();
         assert!(there[0].pictures.len() == 2 && there[0].pictures[0].data == big.pictures[0].data);
+        assert_eq!(std::fs::read(pc.picture(1, &there[0].made[0].name)).unwrap(), b"film");
         assert_eq!(texts(&mac, 2), ["с ПК"]);
 
         // It goes on on either side.

@@ -6,6 +6,13 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+- The chat makes pictures, videos with sound and 3D models, and changes pictures, when it is asked to in plain words: "сделай видео,
+  как кот бежит по снегу", then "а теперь ночью". A picture of the conversation can become a video or a 3D model. The result appears in the
+  conversation: a click opens it, "Сохранить в «Загрузки»" keeps a copy. A game stops the work, and it starts again
+  after the game. It needs the media models on the desktop, the same as `gen`.
+- Videos and 3D models are part of the shared history. Update the desktop before the clients: an older one refuses these files.
+- `media-server` sends a frame of a video with it, for the chat. Without the new one the chat shows a video without a picture.
+
 ## 1.7.0 - 2026-12-24
 
 - The chat has settings of its own, apart from those for code: a calmer sampling, a prompt that asks for one language and for

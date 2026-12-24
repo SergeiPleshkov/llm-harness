@@ -5,6 +5,7 @@
 // are ready. It also keeps ComfyUI's own API, which can run arbitrary graphs, off the network.
 //   node media-server.mjs --port N --comfy <ComfyUI_windows_portable> [--work <folder for temporary files>]
 // Answer: NDJSON lines {"status": "...", "seconds": n} and at the end {"files": [{name, data}], ...} or {"error": "..."}.
+// A video also has "poster", a PNG of one of its frames.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -66,7 +67,7 @@ async function generate(req, gone, say) {
   let id;
   try {
     const seed = Number.isSafeInteger(req.seed) && req.seed >= 0 ? req.seed : crypto.randomInt(2 ** 47);
-    const { graph, node, info } = build(req.kind, { ...req, seed }, images);
+    const { graph, node, poster, info } = build(req.kind, { ...req, seed }, images);
     ({ prompt_id: id } = await api('/prompt', { prompt: graph }));
     const started = Date.now();
     for (let last = 0; ;) {
@@ -78,12 +79,16 @@ async function generate(req, gone, say) {
           throw new Error(e ? `${e.node_type}: ${String(e.exception_message).trim()}` : 'ComfyUI reported an error');
         }
         // most nodes report { filename, subfolder, type }, the 3D ones a path
-        const files = Object.values(h.outputs?.[node] ?? {}).flat()
+        const written = (from) => Object.values(h.outputs?.[from] ?? {}).flat()
           .map((f) => (typeof f === 'string' ? f.replace(/ \[output\]$/, '') : f?.type === 'output' ? path.join(f.subfolder ?? '', f.filename) : ''))
           .filter(Boolean).map((f) => path.join(output, f))
           .filter((f, i, all) => all.indexOf(f) === i && f.startsWith(output + path.sep) && fs.statSync(f, { throwIfNoEntry: false })?.isFile());
+        const files = written(node);
         if (!files.length) throw new Error('ComfyUI finished without a file');
         id = null;
+        if (poster) {
+          for (const f of written(poster)) { info.poster = fs.readFileSync(f).toString('base64'); fs.rmSync(f, { force: true }); }
+        }
         return { files: files.map((f) => {
           let data = fs.readFileSync(f);
           fs.rmSync(f, { force: true });

@@ -1,6 +1,7 @@
 // The ComfyUI graphs that media-server offers, taken from ComfyUI's own templates (image_z_image_turbo,
 // image_flux2_klein_image_edit_4b_distilled, video_wan2_2_14B_t2v / _i2v, 3d_pixal3d_trellis2_image_to_model).
-// build() returns the graph, the id of the node that writes the file and the name of the model.
+// build() returns the graph, the id of the node that writes the file, for a video that of the node
+// that writes one of its frames, and the name of the model.
 
 export const FILES = {
   text_encoders: ['qwen_3_4b.safetensors', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', 'qwen3vl_4b_int8_convrot.safetensors',
@@ -155,10 +156,12 @@ function videoLtx({ prompt, seed, width = 1280, height = 704, seconds = 5 }, ima
   const larger = add('LTXVLatentUpsampler', { samples: draft(0), vae: vae(),
     upscale_model: add('LatentUpscaleModelLoader', { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' })() });
   const done = sample(seed + 1, '0.85, 0.7250, 0.4219, 0.0', add('LTXVConcatAVLatent', { video_latent: start(larger(), 1), audio_latent: draft(1) })());
+  const frames = add('VAEDecodeTiled', { samples: done(0), vae: vae(), tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 });
   const clipOut = add('CreateVideo', { fps: LTX_FPS, audio: add('LTXVAudioVAEDecode', { samples: done(1), audio_vae: audioVae() })(),
-    images: add('VAEDecodeTiled', { samples: done(0), vae: vae(), tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 })() });
+    images: frames() });
   const save = add('SaveVideo', { video: clipOut(), filename_prefix: 'video', format: 'mp4', 'format.codec': 'h264', 'format.codec.encoding': 'auto' });
-  return { nodes, save, model: 'LTX-2.5' };
+  const poster = add('SaveImage', { images: add('ImageFromBatch', { image: frames(), batch_index: Math.floor(length / 2), length: 1 })(), filename_prefix: 'poster' });
+  return { nodes, save, poster, model: 'LTX-2.5' };
 }
 
 // FLUX 3 Klein makes and edits pictures. It wants a full description of the scene; the caller writes one, so its own prompt writer is not used.
@@ -288,6 +291,6 @@ export function build(kind, params, images) {
   if (kind === '3d' && ![1, 4].includes(images.length)) throw new Error('3d takes one picture, or four: front, left, back and right');
   const make = params.model === undefined ? k.make : Object.hasOwn(k.other ?? {}, params.model) && k.other[params.model];
   if (!make) throw new Error(`unknown model for ${kind}: ${params.model}`);
-  const { nodes, save, model } = make(params, images);
-  return { graph: nodes, node: save.id, info: { model } };
+  const { nodes, save, poster, model } = make(params, images);
+  return { graph: nodes, node: save.id, poster: poster?.id, info: { model } };
 }

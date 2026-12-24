@@ -30,6 +30,8 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   desktop keeps them in `~/.llm-harness/chats`, clients have a copy there; "История" opens and deletes them. The model
   searches the web and reads pages when an answer needs facts, and links its sources. Two switches under the field:
   "Размышления" (without them answers come about three times faster and are less careful) and "Интернет".
+  With the optional media models it also makes pictures, videos and 3D models, or changes a picture, when you ask for it in
+  words; a click on the result opens it. They are kept with the conversation.
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (Exa,
   or Parallel and DuckDuckGo while that one refuses; no key) and `web_fetch` (refuses local and private addresses).
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
@@ -193,7 +195,7 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
    [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5), whose license page also allows Lightricks to use your
    contact details for advertising, and
    [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy).
-3. Restart LLM Manager. It adds the model `media` to llama-swap when that folder exists.
+3. Restart LLM Manager. It adds the model `media` to llama-swap when that folder exists, and the chat offers it then.
 
 | Task | Model | License |
 |---|---|---|
@@ -299,6 +301,8 @@ A server that was set up before 1.7.0 keeps its `server.json`: copy `sampling`, 
   `shunt` do not wait: `ask` goes to Claude Haiku, and Claude reads the files itself.
   `node harness/qexec/qexec.mjs list` shows `queued`, `running` and `interrupted` tasks. The waiting is done by the qexec
   process, so closing its session or rebooting interrupts the task: `qexec.mjs resume <id>` starts it again.
+- **Pictures and videos in the chat**: "нарисуй…", "сделай видео на 8 секунд, как…", "оживи эту картинку", "сделай из неё 3D-модель". The language model
+  writes the request and leaves the GPU to the media model, so the next question after that waits until it is loaded again.
 - **`gen`**: ask Claude Code for a picture, a video or a 3D model, or run `node harness/gen/gen.mjs image "a red cube"`
   (also `edit`, `video`, `3d`).
 - **`ask "question"`**, `cat log | ask "what failed?"`, `ask --image shot.png "what is wrong?"`, `ask --claude …`.

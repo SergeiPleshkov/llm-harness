@@ -13,6 +13,7 @@ mod core;
 mod files;
 mod history;
 mod inbox;
+mod media;
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 #[cfg_attr(windows, path = "win_laptop.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "other_laptop.rs")]
@@ -382,6 +383,8 @@ impl Ui {
                 laptop::open(&url);
             }
         });
+        window.on_open_file(|file| laptop::open_file(file.as_str().into()));
+        window.on_save_file(|file| save_copy(file.as_str().into()));
         window.window().on_close_requested(|| {
             with_ui(Ui::close_chat);
             CloseRequestResponse::HideWindow
@@ -590,6 +593,15 @@ impl Ui {
         }
         self.tray_view = self.view.clone();
     }
+}
+
+/// Puts a copy of a file from the chat into the downloads and shows it there.
+fn save_copy(file: PathBuf) {
+    std::thread::spawn(move || {
+        let target = client::user_home().join("Downloads");
+        let copy = media::copy_name(&file).map(|name| target.join(name)).filter(|copy| copy.exists() || std::fs::copy(&file, copy).is_ok());
+        laptop::show_file(&copy.unwrap_or(file));
+    });
 }
 
 fn fill_settings(window: &ChatWindow, settings: answer::Settings) {

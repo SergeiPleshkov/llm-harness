@@ -196,6 +196,24 @@ try {
   Wait-For 'the model gets the picture' { (Get-Calls) -match 'picture$' } 5
   Start-Sleep -Seconds 1
 
+  # A video. The conversation from before would ask the stand-in for other things, so this is a new one.
+  Push-Chat 'Новый разговор'
+  Wait-For 'the chat is empty' { (Get-ChatText) -notmatch 'answer' } 5
+  Send-Question 'сними кота'
+  Wait-For 'the model makes a video' { (Get-ChatText) -match 'Видео, 5 с' -and (Get-Calls) -match 'chat video$' } 10
+  Save-Shot 'chat-video' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
+  $newest = Invoke-RestMethod "$u/chats" -Headers $auth -TimeoutSec 30 | ForEach-Object { $_ } | Sort-Object id | Select-Object -Last 1
+  $film = Invoke-WebRequest "$u/chats/$($newest.id)-$(@($newest.pictures) -match 'mp4$')" -Headers $auth -UseBasicParsing -TimeoutSec 30
+  if ([Text.Encoding]::ASCII.GetString($film.RawContentStream.ToArray()) -ne 'film') { throw 'clients do not get the video' }
+  Write-Host 'ok   clients get the video'
+  Push-Chat 'История'
+  Push-Chat 'Удалить'
+  Wait-For 'deleting asks first' { (Get-ChatText) -match 'Точно удалить' } 5
+  Push-Chat 'Точно удалить?'
+  Wait-For 'the video is deleted with its conversation' { -not (Get-ChildItem (Join-Path $HOME '.llm-harness\chats') -Filter '*.mp4') } 5
+  Push-Chat 'первый вопрос'
+  Wait-For 'the conversation from before opens' { (Get-ChatText) -match 'answer' } 5
+
   # The history.
   function Assert-Chats([int]$Count) {
     $chats = @(Invoke-RestMethod "$u/chats" -Headers $auth -TimeoutSec 30 | ForEach-Object { $_ } | Where-Object { -not $_.deleted })

@@ -26,6 +26,18 @@ pub struct Picture {
     preview: SharedPixelBuffer<Rgba8Pixel>,
 }
 
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 impl Picture {
     fn new(picture: &DynamicImage) -> Result<Self, String> {
         let mut picture = on_white(picture);
@@ -39,8 +51,13 @@ impl Picture {
             ending = "jpg";
             picture.write_with_encoder(JpegEncoder::new_with_quality(&mut data, 90)).map_err(|e| e.to_string())?;
         }
-        let name = format!("{}.{ending}", number());
+        let name = new_name(ending);
         Ok(Self { name, data: Arc::new(data), preview: preview(&picture.into()) })
+    }
+
+    /// A small copy, for a file that is not a picture itself.
+    pub fn small(data: &[u8]) -> Option<Self> {
+        Self::new(&image::load_from_memory(data).ok()?.thumbnail(2 * PREVIEW, 2 * PREVIEW)).ok()
     }
 
     /// As it was saved.
@@ -84,6 +101,11 @@ pub fn clipboard() -> Option<Vec<Result<Picture, String>>> {
     let found = clipboard.get_image().ok()?;
     let picture = RgbaImage::from_raw(found.width as u32, found.height as u32, found.bytes.into_owned())?;
     Some(vec![Picture::new(&picture.into())])
+}
+
+/// For a file of a conversation.
+pub fn new_name(ending: &str) -> String {
+    format!("{}.{ending}", number())
 }
 
 /// The time in milliseconds, or the next one that was not given out yet.

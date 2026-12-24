@@ -1,7 +1,7 @@
 //! Stand-ins for mac.rs on Linux, enough to run the tests and look at the window.
 
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn key_source() -> Value {
@@ -26,6 +26,8 @@ pub fn harness() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 pub fn open(_url: &str) {}
+pub fn open_file(_file: PathBuf) {}
+pub fn show_file(_file: &Path) {}
 pub fn at_login() -> bool {
     false
 }

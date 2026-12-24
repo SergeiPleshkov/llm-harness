@@ -78,6 +78,13 @@ test('every kind builds a graph and brings its file back', async () => {
   assert.deepEqual(fs.readdirSync(path.join(work, 'output')).filter((f) => f !== 'calls.json'), [], 'results are removed');
 });
 
+test('a video comes with one of its frames', async () => {
+  const r = await fetch(`http://127.0.0.1:${port}/generate`, { method: 'POST', body: JSON.stringify({ kind: 'video', prompt: 'a cat runs' }) });
+  const last = JSON.parse((await r.text()).trim().split('\n').at(-1));
+  assert.equal(Buffer.from(last.poster, 'base64').toString(), 'made by SaveImage');
+  assert.match(last.files[0].name, /\.mp4$/);
+});
+
 test('an error of the model is reported, not retried', async () => {
   await assert.rejects(gen(['image', 'boom', '--out', out('x')]), (e) => e.code === 1 && /KSampler: out of memory/.test(e.message));
 });

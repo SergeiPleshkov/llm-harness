@@ -4,6 +4,7 @@
 use crate::answer::{self, Settings};
 use crate::core;
 use crate::history::{Entry, History};
+use crate::media::{self, Made};
 use crate::picture::Picture;
 use crate::watcher::State;
 use crate::{ChatRow, RowKind};
@@ -75,6 +76,9 @@ fn allowed(state: State) -> bool {
 pub enum Event {
     /// What the model does before it answers: "Думает…". What it wrote before that is not the answer.
     Doing(String),
+    /// The same for a picture or a video. What it wrote before that stays.
+    Making(String),
+    Made(Made),
     Text(String),
     Done,
     /// The connection broke or the server refused; a game may be the reason.
@@ -94,20 +98,52 @@ pub struct Message {
     pub mine: bool,
     pub text: String,
     pub pictures: Vec<Picture>,
+    /// What the model has made for the answer.
+    pub made: Vec<Made>,
 }
 
-impl Message {
-    fn for_model(&self) -> Value {
-        let role = if self.mine { "user" } else { "assistant" };
-        if self.pictures.is_empty() {
-            return json!({ "role": role, "content": self.text });
+/// The conversation as the model gets it, and its pictures: the tools name them by their number.
+fn for_model(messages: &[Message]) -> (Vec<Value>, Vec<Picture>) {
+    let (mut all, mut pictures, mut calls) = (Vec::new(), Vec::<Picture>::new(), 0);
+    let part = |label: String, p: &Picture| [json!({ "type": "text", "text": label }), json!({ "type": "image_url", "image_url": { "url": p.url() } })];
+    // An answer cannot hold a picture, so the model sees its own ones with the next question.
+    let mut content = Vec::new();
+    for message in messages {
+        if message.mine {
+            for picture in &message.pictures {
+                pictures.push(picture.clone());
+                content.extend(part(format!("Picture {}:", pictures.len()), picture));
+            }
+            let content = std::mem::take(&mut content);
+            all.push(if content.is_empty() {
+                json!({ "role": "user", "content": message.text })
+            } else {
+                let text = Some(&message.text).filter(|t| !t.is_empty()).map(|t| json!({ "type": "text", "text": t }));
+                json!({ "role": "user", "content": content.into_iter().chain(text).collect::<Vec<_>>() })
+            });
+            continue;
         }
-        let mut content: Vec<_> = self.pictures.iter().map(|p| json!({ "type": "image_url", "image_url": { "url": p.url() } })).collect();
-        if !self.text.is_empty() {
-            content.push(json!({ "type": "text", "text": self.text }));
+        let mut answer = json!({ "role": "assistant", "content": message.text });
+        let mut results = Vec::new();
+        let mut asked = Vec::new();
+        for made in &message.made {
+            calls += 1;
+            let id = format!("made{calls}");
+            let drawn = made.picture.as_ref().filter(|_| made.is_picture());
+            if let Some(picture) = drawn {
+                pictures.push(picture.clone());
+                content.extend(part(format!("Picture {}, which you made:", pictures.len()), picture));
+            }
+            asked.push(json!({ "id": id, "type": "function", "function": { "name": made.tool, "arguments": made.arguments.to_string() } }));
+            results.push(json!({ "role": "tool", "tool_call_id": id, "content": media::result(drawn.map(|_| pictures.len())) }));
         }
-        json!({ "role": role, "content": content })
+        if !asked.is_empty() {
+            answer["tool_calls"] = json!(asked);
+        }
+        all.push(answer);
+        all.extend(results);
     }
+    (all, pictures)
 }
 
 pub struct Chat {
@@ -208,6 +244,10 @@ impl Chat {
             let file = *self.file.get_or_insert_with(|| self.history.new_id());
             self.history.save(file, &self.messages, self.seen).map(|(file, version)| (self.file, self.seen) = (Some(file), Some(version)))
         };
+        if saved.is_ok() {
+            // A video stays on the disk only.
+            self.messages.iter_mut().flat_map(|m| &mut m.made).for_each(|f| f.data = None);
+        }
         self.note = saved.err().map(|e| format!("Разговор не сохранился: {e}"));
     }
 
@@ -244,7 +284,7 @@ impl Chat {
         }
         self.refresh();
         let pictures = std::mem::take(&mut self.draft);
-        self.messages.push(Message { mine: true, text: text.into(), pictures });
+        self.messages.push(Message { mine: true, text: text.into(), pictures, made: Vec::new() });
         self.ask();
     }
 
@@ -316,10 +356,10 @@ impl Chat {
         self.show();
         let id = self.id;
         let settings = self.settings;
-        let messages = self.messages.iter().map(Message::for_model).collect();
+        let (messages, pictures) = for_model(&self.messages);
         std::thread::spawn(move || {
             let send = |event| crate::with_ui(move |ui| ui.chat_event(id, event));
-            let last = answer::request(&source, messages, settings, &stop, &send);
+            let last = answer::request(&source, messages, pictures, settings, &stop, &send);
             send(last);
         });
     }
@@ -329,15 +369,22 @@ impl Chat {
         if id != self.id {
             return;
         }
+        let mut keep = false;
         match event {
             Event::Doing(what) => {
                 *doing = what;
-                self.messages.pop_if(|m| !m.mine);
+                self.messages.pop_if(|m| !m.mine && m.made.is_empty());
             }
-            Event::Text(text) => match self.messages.last_mut().filter(|m| !m.mine) {
-                Some(answer) => answer.text += &text,
-                None => self.messages.push(Message { mine: false, text, pictures: Vec::new() }),
-            },
+            Event::Making(what) => *doing = what,
+            Event::Text(text) => {
+                doing.clear();
+                self.answer().text += &text;
+            }
+            Event::Made(made) => {
+                doing.clear();
+                self.answer().made.push(made);
+                keep = true;
+            }
             Event::Done if self.messages.last().is_some_and(|m| m.mine) => {
                 self.phase = Phase::Failed { text: "Модель ничего не ответила.".into(), broken: false, at: Instant::now() };
             }
@@ -349,10 +396,24 @@ impl Chat {
             Event::Broken(text) => self.phase = Phase::Failed { text, broken: true, at: Instant::now() },
             Event::Failed(text) => self.phase = Phase::Failed { text, broken: false, at: Instant::now() },
         }
-        if !matches!(self.phase, Phase::Running { .. }) {
+        if keep || !matches!(self.phase, Phase::Running { .. }) {
             self.save();
         }
         self.show();
+    }
+
+    /// The one that is being written.
+    fn answer(&mut self) -> &mut Message {
+        if self.messages.last().is_none_or(|m| m.mine) {
+            self.messages.push(Message { mine: false, text: String::new(), pictures: Vec::new(), made: Vec::new() });
+        }
+        self.messages.last_mut().unwrap()
+    }
+
+    fn made_row(&self, made: &Made) -> ChatRow {
+        let file = self.file.map(|id| self.history.picture(id, &made.name).display().to_string());
+        let picture = made.picture.as_ref().map(Picture::image).unwrap_or_default();
+        ChatRow { picture, file: file.unwrap_or_default().into(), video: made.is_video(), ..row(RowKind::Made, &made.title()) }
     }
 
     /// Changes only the rows that differ, so that a long conversation is not laid out anew for every word.
@@ -367,7 +428,8 @@ impl Chat {
                 continue;
             }
             rows.extend(answer_rows(&message.text));
-            if i + 1 < self.messages.len() || matches!(self.phase, Phase::Idle) {
+            rows.extend(message.made.iter().map(|m| self.made_row(m)));
+            if !message.text.is_empty() && (i + 1 < self.messages.len() || matches!(self.phase, Phase::Idle)) {
                 rows.push(row(RowKind::Copy, &message.text));
             }
         }
@@ -376,7 +438,7 @@ impl Chat {
                 State::Paused => "Модели на паузе. Отвечу, когда вы их вернёте.",
                 _ => "Идёт игра. Отвечу через пару минут после неё.",
             })),
-            Phase::Running { doing, .. } if self.messages.last().is_some_and(|m| m.mine) => {
+            Phase::Running { doing, .. } if !doing.is_empty() || self.messages.last().is_some_and(|m| m.mine) => {
                 rows.push(row(RowKind::Wait, match doing.as_str() {
                     "" if self.state == State::Ready => "Отправлено…",
                     "" => "Загружаю модель, это до 15 секунд…",
@@ -392,7 +454,7 @@ impl Chat {
         }
         for (i, new) in rows.into_iter().enumerate() {
             match self.rows.row_data(i) {
-                Some(old) if old.kind == new.kind && old.plain == new.plain => {}
+                Some(old) if old.kind == new.kind && old.plain == new.plain && old.file == new.file => {}
                 Some(_) => self.rows.set_row_data(i, new),
                 None => self.rows.push(new),
             }
@@ -410,7 +472,7 @@ enum Part {
 }
 
 fn row(kind: RowKind, plain: &str) -> ChatRow {
-    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default() }
+    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default(), file: Default::default(), video: false }
 }
 
 fn answer_rows(answer: &str) -> Vec<ChatRow> {
@@ -597,13 +659,51 @@ mod tests {
         chat.detach(0);
         chat.send("");
         assert!(chat.draft.is_empty() && chat.messages[0].pictures.len() == 4);
-        assert_eq!(chat.messages[0].for_model()["content"].as_array().unwrap().len(), 4);
+        assert_eq!(for_model(&chat.messages).0[0]["content"].as_array().unwrap().len(), 8);
         chat.stop();
         assert!(chat.draft.len() == 4 && chat.messages.is_empty());
         chat.send("что тут?");
-        let content = chat.messages[0].for_model()["content"].clone();
-        assert!(content[0]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,") && content[4]["text"] == "что тут?");
+        let content = for_model(&chat.messages).0[0]["content"].clone();
+        assert!(content[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,") && content[8]["text"] == "что тут?");
+        assert_eq!(content[6]["text"], "Picture 4:");
         assert_eq!(Chat::new(History::new(folder.clone())).messages[0].pictures.len(), 4);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn what_the_model_made_stays_in_the_conversation() {
+        let folder = std::env::temp_dir().join(format!("llm-manager-made-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut chat = Chat::new(History::new(folder.clone()));
+        chat.source = Some(Source::Server("/nowhere".into()));
+        chat.send("нарисуй кота и сделай видео");
+        let picture = sample(8, 8);
+        let drawn = Made { name: picture.name.clone(), tool: "make_picture".into(), arguments: json!({ "prompt": "a cat" }), data: None, picture: Some(picture) };
+        let kinds = |chat: &Chat| chat.rows.iter().map(|r| r.kind).collect::<Vec<_>>();
+        for event in [Event::Text("Вот:".into()), Event::Making("Рисует".into()), Event::Made(drawn), Event::Making("Делает видео".into())] {
+            chat.event(chat.id, event);
+        }
+        assert_eq!(kinds(&chat), [RowKind::Question, RowKind::Text, RowKind::Made, RowKind::Wait]);
+        chat.event(chat.id, Event::Made(media::tests::video()));
+        chat.event(chat.id, Event::Done);
+        assert_eq!(kinds(&chat), [RowKind::Question, RowKind::Text, RowKind::Made, RowKind::Made, RowKind::Copy]);
+        let row = chat.rows.row_data(3).unwrap();
+        assert!(row.video && row.plain == "Видео, 5 с" && std::fs::read(row.file.as_str()).unwrap() == b"film");
+        assert!(chat.messages[1].made[1].data.is_none());
+
+        // The next question shows the model its picture; after a restart too.
+        let mut chat = Chat::new(History::new(folder.clone()));
+        assert_eq!(kinds(&chat).len(), 5);
+        chat.source = Some(Source::Server("/nowhere".into()));
+        chat.set_state(State::Game);
+        chat.send("другой цвет");
+        let (messages, pictures) = for_model(&chat.messages);
+        assert_eq!(messages.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "assistant", "tool", "tool", "user"]);
+        assert_eq!((&messages[1]["tool_calls"][1]["function"]["name"], &messages[2]["tool_call_id"]), (&json!("make_video"), &json!("made1")));
+        assert!(pictures.len() == 1 && messages[4]["content"][0]["text"] == "Picture 1, which you made:" && messages[4]["content"][2]["text"] == "другой цвет");
+        chat.stop();
+        chat.delete(chat.list()[0].id);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

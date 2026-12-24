@@ -3,7 +3,7 @@
 use crate::win;
 use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -42,6 +42,15 @@ pub fn computer_name() -> String {
 
 pub fn open(url: &str) {
     let _ = Command::new("explorer").arg(url).spawn();
+}
+
+/// With the program that the user has for such files.
+pub fn open_file(file: PathBuf) {
+    let _ = Command::new("explorer").arg(file).spawn();
+}
+
+pub fn show_file(file: &Path) {
+    let _ = Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
 }
 
 /// Node may have been installed after this program was started, so its folders are named here.

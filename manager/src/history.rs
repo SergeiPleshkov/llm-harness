@@ -1,9 +1,10 @@
-//! Conversations on the disk: one file for each in ~/.llm-harness/chats. The pictures of conversation 5 lie beside 5.json
-//! as 5-<name>. The server has all of them, and every client has a copy: see sync.rs. So the file of a deleted conversation
+//! Conversations on the disk: one file for each in ~/.llm-harness/chats. The pictures of conversation 5, and
+//! the videos and 3D models that were made in it, lie beside 5.json as 5-<name>. The server has all of them, and every client has a copy: see sync.rs. So the file of a deleted conversation
 //! stays, without the messages, to tell the other computers. The version of a conversation is the time of its last change.
 
 use crate::chat::Message;
 use crate::core;
+use crate::media::Made;
 use crate::picture::Picture;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -51,9 +52,15 @@ pub fn version_of(chat: &Value) -> Option<u64> {
     Some(if updated < 100_000_000_000 { updated * 1000 } else { updated })
 }
 
+/// The names of all its files.
 pub fn pictures_of(chat: &Value) -> Vec<String> {
-    let messages = chat["messages"].as_array().into_iter().flatten();
-    messages.flat_map(|m| m["pictures"].as_array().into_iter().flatten()).filter_map(|p| p.as_str()).map(Into::into).collect()
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let messages = list(&chat["messages"]);
+    let names = messages.iter().flat_map(|m| {
+        let made = list(&m["made"]).into_iter().flat_map(|f| [f["name"].clone(), f["poster"].clone()]);
+        list(&m["pictures"]).into_iter().chain(made)
+    });
+    names.filter_map(|n| n.as_str().map(Into::into)).collect()
 }
 
 /// "5.json" -> (5, None), "5-17.png" -> (5, "17.png"); None for any other name.
@@ -63,7 +70,7 @@ pub fn parse_name(file: &str) -> Option<(u64, Option<&str>)> {
         return Some((number(id)?, None));
     }
     let (id, picture) = file.split_once('-')?;
-    number(picture.strip_suffix(".png").or_else(|| picture.strip_suffix(".jpg"))?)?;
+    number([".png", ".jpg", ".mp4", ".glb"].iter().find_map(|ending| picture.strip_suffix(ending))?)?;
     Some((number(id)?, Some(picture)))
 }
 
@@ -116,9 +123,22 @@ impl History {
                 Ok(data) => Some(Picture::saved(name, data)),
             }
         };
+        let made = |m: &Value| -> Option<Result<Made, String>> {
+            let name = m["name"].as_str()?;
+            // The names may come from another computer, and the window opens these files.
+            parse_name(&format!("{id}-{name}"))?;
+            let is_picture = name.ends_with(".png") || name.ends_with(".jpg");
+            let picture = match picture(if is_picture { &m["name"] } else { &m["poster"] }).transpose() {
+                Ok(picture) => picture,
+                Err(e) => return Some(Err(e)),
+            };
+            let there = if is_picture { picture.is_some() } else { self.picture(id, name).exists() };
+            there.then(|| Ok(Made { name: name.into(), tool: core::text(&m["tool"]), arguments: m["arguments"].clone(), data: None, picture }))
+        };
         let message = |m: &Value| {
+            let made = m["made"].as_array().into_iter().flatten().filter_map(made).collect::<Result<_, _>>()?;
             let pictures = m["pictures"].as_array().into_iter().flatten().filter_map(picture).collect::<Result<_, _>>()?;
-            Ok(Message { mine: m["role"] == "user", text: core::text(&m["content"]), pictures })
+            Ok(Message { mine: m["role"] == "user", text: core::text(&m["content"]), pictures, made })
         };
         messages.map(message).collect()
     }
@@ -199,17 +219,38 @@ impl History {
     pub fn save(&self, id: u64, messages: &[Message], seen: Option<u64>) -> Result<(u64, u64), String> {
         let _lock = lock();
         let current = self.version(id);
+        let old = id;
         let id = if current.is_some() && current != seen { self.new_id() } else { id };
         let title = messages.first().and_then(|m| m.text.lines().next()).unwrap_or("Картинка");
         let title: String = title.chars().take(TITLE).collect();
         for picture in messages.iter().flat_map(|m| &m.pictures) {
             self.write_picture(id, &picture.name, &picture.data)?;
         }
+        for made in messages.iter().flat_map(|m| &m.made) {
+            if let Some(picture) = &made.picture {
+                self.write_picture(id, &picture.name, &picture.data)?;
+            }
+            if let Some(data) = &made.data {
+                self.write_picture(id, &made.name, data)?;
+            } else if id != old && !made.is_picture() {
+                let _ = std::fs::copy(self.picture(old, &made.name), self.picture(id, &made.name)); // the other computer may have deleted it
+            }
+        }
         let role = |m: &Message| if m.mine { "user" } else { "assistant" };
         let message = |m: &Message| {
             let mut message = json!({ "role": role(m), "content": m.text });
             if !m.pictures.is_empty() {
                 message["pictures"] = m.pictures.iter().map(|p| p.name.as_str()).collect();
+            }
+            if !m.made.is_empty() {
+                let made = |f: &Made| {
+                    let mut file = json!({ "name": f.name, "tool": f.tool, "arguments": f.arguments });
+                    if let Some(poster) = f.picture.as_ref().filter(|_| !f.is_picture()) {
+                        file["poster"] = json!(poster.name);
+                    }
+                    file
+                };
+                message["made"] = m.made.iter().map(made).collect();
             }
             message
         };
@@ -245,6 +286,7 @@ pub fn ago(updated: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::tests::video;
     use crate::picture::tests::sample;
 
     #[test]
@@ -253,7 +295,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let history = History::new(folder.clone());
         assert!(history.list().is_empty());
-        let message = |mine, text: &str| Message { mine, text: text.into(), pictures: Vec::new() };
+        let message = |mine, text: &str| Message { mine, text: text.into(), pictures: Vec::new(), made: Vec::new() };
         let first = history.save(5, &[message(true, "Первый вопрос\nещё строка"), message(false, "Ответ «да»")], None).unwrap();
         std::fs::write(folder.join("7.json"), r#"{"title":"Второй","updated":99999999999,"messages":[]}"#).unwrap(); // by 1.5
         std::fs::write(folder.join("8.json"), "{ broken").unwrap();
@@ -282,6 +324,19 @@ mod tests {
         assert_eq!(files(), 2);
         history.delete(7).unwrap();
         assert_eq!(files(), 1);
+        // So do videos, also into a conversation that split off.
+        let mut answer = message(false, "");
+        answer.made = vec![video()];
+        let (_, seen) = history.save(9, &[message(true, "видео"), answer], None).unwrap();
+        let loaded = history.load(9).unwrap();
+        let made = &loaded[1].made[0];
+        assert!(made.data.is_none() && made.picture.is_some() && made.arguments["prompt"] == "a cat");
+        assert_eq!(std::fs::read(history.picture(9, &made.name)).unwrap(), b"film");
+        history.save(9, &[message(true, "другое"), message(false, ""), Message { made: loaded[1].made.clone(), ..message(false, "") }], Some(seen)).unwrap();
+        let (split, _) = history.save(9, &loaded, Some(seen)).unwrap();
+        assert!(split != 9 && history.load(split).unwrap()[1].made.len() == 1);
+        std::fs::write(folder.join("10.json"), r#"{"updated":1,"messages":[{"role":"assistant","content":"","made":[{"name":"../../x.mp4"},{"name":"1.mp4"}]}]}"#).unwrap();
+        assert!(history.load(10).unwrap()[0].made.is_empty());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -289,6 +344,7 @@ mod tests {
     fn knows_the_names_of_its_files() {
         assert_eq!(parse_name("5.json"), Some((5, None)));
         assert_eq!(parse_name("5-17.png"), Some((5, Some("17.png"))));
+        assert_eq!(parse_name("5-17.mp4"), Some((5, Some("17.mp4"))));
         for name in ["../5.json", "5-../../x.png", "5-17.exe", "-1.json", "+5.json", "5-.png", "5-1.png.new", ""] {
             assert_eq!(parse_name(name), None, "{name}");
         }

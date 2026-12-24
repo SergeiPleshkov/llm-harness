@@ -47,12 +47,15 @@ const server = http.createServer(async (req, res) => {
   if (req.url === '/action') { actions.push(body); paused = body === 'pause'; return answer(204); }
   answer(400);
 }).listen(8081, '127.0.0.1');
-const questions = [];
+const questions = [], made = [];
 http.createServer(async (req, res) => {
   let body = '';
   for await (const c of req) body += c;
+  if (req.url === '/v1/models') return res.end('{"data":[{"id":"chat"},{"id":"media"}]}');
+  if (req.url === '/upstream/media/generate') { made.push(JSON.parse(body)); return res.end(`{"status":"running","seconds":5}\n${JSON.stringify({ files: [{ name: 'video_1.mp4', data: Buffer.from('film').toString('base64') }] })}\n`); }
   if (req.url !== '/v1/chat/completions' || req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); return res.end(); }
   questions.push(JSON.parse(body).messages.at(-1).content);
+  if (questions.at(-1) === 'film') return res.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'make_video', arguments: '{"prompt":"a cat"}' } }] } }] })}\n\ndata: [DONE]\n\n`);
   const text = 'Вот **пример**:\n\n```js\nconst a = 1;\n```\n\n| Имя | Число |\n|---|---|\n| раз | 1 |\n';
   res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`);
 }).listen(8080, '127.0.0.1').unref();
@@ -217,12 +220,17 @@ try {
   await sleep(2000);
   shot('11-chat-picture');
   type('third');
-  await waitFor('a picture from the clipboard goes with a question', () => /^data:image\/(png|jpeg);base64,/.test(questions[2]?.[0]?.image_url?.url) && questions[2][1].text === 'third', 8);
+  await waitFor('a picture from the clipboard goes with a question', () => /^data:image\/(png|jpeg);base64,/.test(questions[2]?.[1]?.image_url?.url) && questions[2][2].text === 'third', 8);
   await waitFor('the desktop gets the conversation with the picture', () => {
     const sent = [...chats].find(([, text]) => text.includes('"third"'));
     const picture = sent && JSON.parse(sent[1]).messages[4].pictures[0];
     return picture && fs.readFileSync(path.join(home, 'chats', `${parseInt(sent[0])}-${picture}`)).equals(chats.get(`${parseInt(sent[0])}-${picture}`));
   }, 10);
+  await sleep(1500);
+  type('film');
+  await waitFor('a video is made, and the desktop gets it', () => made[0]?.kind === 'video' && [...chats].some(([file, data]) => file.endsWith('.mp4') && data.toString() === 'film'), 10);
+  await sleep(1000);
+  shot('12-chat-video');
   spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
   await waitFor('the main window is left', () => windows() === '1' && frame()[0] === x, 8);
   const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));

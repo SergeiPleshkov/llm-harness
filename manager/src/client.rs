@@ -20,8 +20,9 @@ const TICK: Duration = Duration::from_secs(2);
 /// How often the desktop is asked while nobody looks at the window.
 const BACKGROUND: Duration = Duration::from_secs(15);
 const ANSWER: Duration = Duration::from_secs(3);
-/// For a conversation or one of its pictures.
-const TRANSFER: Duration = Duration::from_secs(60);
+/// For a conversation or one of its files.
+pub const TRANSFER: Duration = Duration::from_secs(300);
+pub const LARGEST: usize = 150_000_000;
 /// After an exchange of the conversations that failed.
 const SYNC_AGAIN: Duration = Duration::from_secs(20);
 /// The model of the server when it does not say another one.
@@ -43,7 +44,7 @@ pub fn log(text: &str) {
     }
 }
 
-fn user_home() -> PathBuf {
+pub fn user_home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
 }
 
@@ -371,7 +372,7 @@ pub fn transfer(url: &str, key: &str, method: &str, path: &str, body: &[u8]) -> 
         _ => agent.get(&url).header("Authorization", &authorization).call(),
     };
     let mut answer = answer.map_err(|e| e.to_string())?;
-    let body = answer.body_mut().with_config().limit(50_000_000).read_to_vec().map_err(|e| e.to_string())?;
+    let body = answer.body_mut().with_config().limit(LARGEST as u64).read_to_vec().map_err(|e| e.to_string())?;
     Ok((answer.status().as_u16(), body))
 }
 
