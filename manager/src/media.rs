@@ -72,7 +72,7 @@ pub fn tools() -> Vec<Value> {
     };
     vec![
         tool("make_picture", "Draw a new picture from a description.", json!({
-            "prompt": { "type": "string", "description": "In English: a full description of the finished picture with subject, setting, light, style and framing. Expand a short request yourself. Text that must appear in the picture stands in quotes, in its own language." },
+            "prompt": { "type": "string", "description": "In English: a full description of the finished picture with subject, setting, light, style and framing. Expand a short request yourself. Text that must appear in the picture stands in straight double quotes, in its own language." },
             "shape": shape,
             "count": { "type": "integer", "minimum": 1, "maximum": MOST_PICTURES, "description": "how many variants, default 1" },
         }), &["prompt"]),
@@ -134,7 +134,8 @@ fn number(value: &Value) -> Option<f64> {
 /// `pictures` are those of the conversation. Err is for the model, which can correct the call.
 pub fn plan(tool: &str, arguments: &Value, pictures: &[Picture]) -> Result<Plan, String> {
     let words = |key: &str| arguments[key].as_str().map(str::trim).filter(|t| !t.is_empty());
-    let needed = |key: &str| words(key).ok_or_else(|| format!("`{key}` is missing"));
+    // The picture model draws «» as a part of the text; straight quotes it understands.
+    let needed = |key: &str| words(key).map(|t| t.replace(['«', '»', '“', '”', '„'], "\"")).ok_or_else(|| format!("`{key}` is missing"));
     let find = |value: &Value| {
         let index = number(value).filter(|n| *n >= 1.0).map(|n| n as usize - 1);
         index.and_then(|i| pictures.get(i)).cloned().ok_or_else(|| match pictures.len() {
@@ -153,7 +154,7 @@ pub fn plan(tool: &str, arguments: &Value, pictures: &[Picture]) -> Result<Plan,
     Ok(match tool {
         "make_picture" => {
             let count = number(&arguments["count"]).unwrap_or(1.0).clamp(1.0, MOST_PICTURES as f64) as u64;
-            let request = drawing(needed("prompt")?, size([1344, 768], 1024));
+            let request = drawing(&needed("prompt")?, size([1344, 768], 1024));
             Plan { request, pictures: Vec::new(), count, draw_first: None, doing: "Рисует картинку", usual_time: minute }
         }
         "edit_picture" => {
@@ -240,6 +241,7 @@ pub mod tests {
         let plan = |tool: &str, arguments: Value| super::plan(tool, &arguments, &pictures);
         let drawn = plan("make_picture", json!({ "prompt": "a cat", "shape": "tall", "count": 9 })).unwrap();
         assert_eq!((drawn.request, drawn.count), (json!({ "kind": "image", "prompt": "a cat", "width": 768, "height": 1344 }), 4));
+        assert_eq!(plan("make_picture", json!({ "prompt": "a sign «Зерно»" })).unwrap().request["prompt"], "a sign \"Зерно\"");
         let video = plan("make_video", json!({ "prompt": "it runs", "seconds": "30" })).unwrap();
         assert_eq!(video.request, json!({ "kind": "video", "prompt": "it runs", "seconds": 10.0, "width": 1280, "height": 704 }));
         let moving = plan("make_video", json!({ "prompt": "it runs", "picture": 1 })).unwrap();
