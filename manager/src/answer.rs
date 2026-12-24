@@ -11,41 +11,17 @@ use std::time::{Duration, Instant};
 /// How often a growing answer is shown.
 const FLUSH: Duration = Duration::from_millis(80);
 /// How many times the model may use tools before it has to answer.
-const ROUNDS: usize = 10;
+const ROUNDS: usize = 8;
+const ENOUGH: &str = "\n\n(No more searching: answer now with what you have, and say what you could not check.)";
 /// The settings for conversations on the server: `chat` in server.json.
 const CHAT_MODEL: &str = "chat";
 
 // --- what the user switches in the window ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Thinking {
-    Off,
-    #[default]
-    Normal,
-    Deep,
-}
-
-impl Thinking {
-    /// The name in the file, the word in the window, what the model gets.
-    const ALL: [(Self, &str, &str, &str); 3] =
-        [(Self::Off, "off", "выключены", "none"), (Self::Normal, "normal", "обычные", "low"), (Self::Deep, "deep", "глубокие", "high")];
-
-    fn row(self) -> &'static (Self, &'static str, &'static str, &'static str) {
-        &Self::ALL[self as usize]
-    }
-
-    pub fn title(self) -> &'static str {
-        self.row().2
-    }
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()].0
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
-    pub thinking: Thinking,
+    /// Does the model think before it answers?
+    pub thinking: bool,
     /// May the model use the web?
     pub web: bool,
 }
@@ -64,12 +40,11 @@ impl Settings {
     }
 
     fn from_json(saved: &Value) -> Self {
-        let thinking = Thinking::ALL.iter().find(|t| saved["thinking"] == t.1).map(|t| t.0).unwrap_or_default();
-        Self { thinking, web: saved["web"] != false }
+        Self { thinking: saved["thinking"] != false, web: saved["web"] != false }
     }
 
     fn to_json(self) -> Value {
-        json!({ "thinking": self.thinking.row().1, "web": self.web })
+        json!({ "thinking": self.thinking, "web": self.web })
     }
 }
 
@@ -173,8 +148,8 @@ pub fn request(source: &Source, mut messages: Vec<Value>, settings: Settings, st
             "model": model,
             "messages": messages,
             "stream": true,
-            "reasoning_effort": settings.thinking.row().3,
-            "chat_template_kwargs": { "enable_thinking": settings.thinking != Thinking::Off },
+            // Less than "high" brings foreign words back into the answers.
+            "reasoning_effort": if settings.thinking { "high" } else { "none" },
         });
         if !tools.is_empty() {
             body["tools"] = json!(tools);
@@ -192,12 +167,17 @@ pub fn request(source: &Source, mut messages: Vec<Value>, settings: Settings, st
         if round == ROUNDS {
             return Event::Failed("Модель искала слишком долго и не ответила. Спросите точнее.".into());
         }
-        for call in calls {
+        let count = calls.len();
+        for (i, call) in calls.into_iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return Event::Done;
             }
             send(Event::Doing(call.title()));
-            messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": server.call(&call) }));
+            let mut content = server.call(&call);
+            if round + 1 == ROUNDS && i + 1 == count {
+                content += ENOUGH;
+            }
+            messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
         }
         send(Event::Doing("Думает…".into()));
     }
@@ -393,6 +373,14 @@ mod tests {
         port
     }
 
+    fn folder(name: &str, port: u16) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("llm-manager-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("key.txt"), "k").unwrap();
+        std::fs::write(folder.join("server.json"), json!({ "port": port, "alias": "qwen", "apiKeyFile": folder.join("key.txt") }).to_string()).unwrap();
+        folder
+    }
+
     #[test]
     fn searches_before_it_answers() {
         let (tx, asked) = std::sync::mpsc::channel();
@@ -409,10 +397,7 @@ mod tests {
                 line(r#"{"content":"Сейчас поищу"}"#) + &line(r#"{"tool_calls":[{"index":0,"id":"c0","function":{"name":"web_search","arguments":"{\"query\":\"x\"}"}}]}"#) + "data: [DONE]\n\n"
             }
         });
-        let folder = std::env::temp_dir().join(format!("llm-manager-answer-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("key.txt"), "k").unwrap();
-        std::fs::write(folder.join("server.json"), json!({ "port": port, "alias": "qwen", "apiKeyFile": folder.join("key.txt") }).to_string()).unwrap();
+        let folder = folder("answer", port);
         let ask = |settings| {
             let seen = RefCell::new(Vec::new());
             let messages = vec![json!({ "role": "user", "content": "?" })];
@@ -420,7 +405,7 @@ mod tests {
             assert_eq!(last, Event::Done);
             seen.into_inner()
         };
-        let seen = ask(Settings { thinking: Thinking::Off, web: true });
+        let seen = ask(Settings { thinking: false, web: true });
         assert_eq!(seen[1..], [Event::Doing("Ищет в интернете: x".into()), Event::Doing("Думает…".into()), Event::Text("Нашёл".into())]);
         let (first, second) = (asked.recv().unwrap(), asked.recv().unwrap());
         assert_eq!((&first["model"], &first["reasoning_effort"], first["tools"].as_array().unwrap().len()), (&json!("chat"), &json!("none"), 1));
@@ -430,12 +415,29 @@ mod tests {
     }
 
     #[test]
+    fn does_not_search_forever() {
+        let port = server(|what, body| match what {
+            "GET /v1/models" => r#"{"data":[]}"#.into(),
+            "GET /upstream/heavy/tools" => r#"[{"type":"mcp","definition":{"type":"function"}}]"#.into(),
+            "POST /upstream/heavy/tools" => r#"{"error":"refused"}"#.into(),
+            _ if body["tool_choice"] == "none" && body["messages"].to_string().contains("No more searching") => {
+                line(&json!({ "content": format!("{} {}", body["model"].as_str().unwrap(), body["messages"].as_array().unwrap().len()) }).to_string()) + "data: [DONE]\n\n"
+            }
+            _ => line(r#"{"tool_calls":[{"index":0,"id":"c","function":{"name":"web_search","arguments":"{}"}}]}"#) + "data: [DONE]\n\n",
+        });
+        let folder = folder("forever", port);
+        let seen = RefCell::new(Vec::new());
+        let settings = Settings { thinking: true, web: true };
+        let last = request(&Source::Server(folder.clone()), vec![json!({ "role": "user", "content": "?" })], settings, &AtomicBool::new(false), &|e| seen.borrow_mut().push(e));
+        assert_eq!((last, seen.into_inner().pop()), (Event::Done, Some(Event::Text(format!("qwen {}", 2 + 2 * ROUNDS)))));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn settings_are_kept() {
-        let settings = Settings { thinking: Thinking::Deep, web: false };
+        let settings = Settings { thinking: false, web: false };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);
-        assert_eq!(Settings::from_json(&Value::Null), Settings { thinking: Thinking::Normal, web: true });
-        assert_eq!(Thinking::Deep.next(), Thinking::Off);
-        assert!(Thinking::ALL.iter().enumerate().all(|(i, t)| t.0 as usize == i));
+        assert_eq!(Settings::from_json(&Value::Null), Settings { thinking: true, web: true });
     }
 
     #[test]

@@ -361,7 +361,7 @@ impl Ui {
                 ui.update_chat(true);
             })
         });
-        window.on_change_thinking(|| with_ui(|ui| ui.change_chat(|s| s.thinking = s.thinking.next())));
+        window.on_change_thinking(|| with_ui(|ui| ui.change_chat(|s| s.thinking = !s.thinking)));
         window.on_change_web(|| with_ui(|ui| ui.change_chat(|s| s.web = !s.web)));
         window.on_read_history(|| with_ui(|ui| ui.show_history()));
         window.on_open_conversation(|id| {
@@ -593,8 +593,7 @@ impl Ui {
 }
 
 fn fill_settings(window: &ChatWindow, settings: answer::Settings) {
-    window.set_thinking(settings.thinking.title().into());
-    window.set_thinking_on(settings.thinking != answer::Thinking::Off);
+    window.set_thinking(settings.thinking);
     window.set_web(settings.web);
 }
 

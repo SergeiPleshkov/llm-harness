@@ -10,7 +10,8 @@ the section gets its number and date together with the version.
   checked facts, and an adapter that keeps Chinese, Korean and English words out of Russian answers. Code is still written by
   the unchanged model. An older server needs three lines in its `server.json`: see README.
 - The chat searches the web and reads pages before it answers questions about facts, and shows what it is doing.
-- Switches in the chat: how much the model thinks (off, normal, deep) and whether it may use the web. Each computer keeps its own.
+- Switches in the chat: whether the model thinks before it answers and whether it may use the web. Each computer keeps its own.
+- `web_search` asks Bing while DuckDuckGo refuses with a bot check.
 - The text cursor in the empty chat field no longer stands on top of the word "Сообщение".
 
 ## 1.6.0 - 2026-12-23

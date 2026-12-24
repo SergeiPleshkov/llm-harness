@@ -29,9 +29,9 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   be pasted or dropped into the window. All computers have the same conversations: the
   desktop keeps them in `~/.llm-harness/chats`, clients have a copy there; "История" opens and deletes them. The model
   searches the web and reads pages when an answer needs facts, and links its sources. Two switches under the field:
-  "Размышления" (off, normal, deep) and "Интернет".
+  "Размышления" (without them answers come about three times faster and are less careful) and "Интернет".
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (DuckDuckGo,
-  no key) and `web_fetch` (refuses local and private addresses).
+  or Bing while that one refuses; no key) and `web_fetch` (refuses local and private addresses).
 - **Editors**: the Claude Code extension for VS Code and Cursor gets the hooks, skills and delegation (the status line
   is shown by the CLI); Continue gets a direct Qwen chat and Agent mode (set tool policies to "Automatic" for
   unattended work).
@@ -355,7 +355,8 @@ A server that was set up before 1.7.0 keeps its `server.json`: copy `sampling`, 
   [small LoRA for the last layer](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) does. llama-server
   loads it switched off (`--lora-init-without-apply`), and only the model name `chat` turns it on, so code is written by
   the unchanged model.
-- DuckDuckGo may answer with a bot check after many searches in a row; `web_search` reports it and works again later.
+- DuckDuckGo answers with a bot check after two or three searches in a row; `web_search` then asks Bing and leaves
+  DuckDuckGo alone for ten minutes.
 
 ## Credits
 

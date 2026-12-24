@@ -149,8 +149,7 @@ export component ChatWindow inherits Window {
     in property <string> code-font: "Consolas";
     in-out property <string> draft <=> input.text;
     in property <[image]> pictures;         // of the question that is being written
-    in property <string> thinking;          // "обычные"
-    in property <bool> thinking-on;
+    in property <bool> thinking;
     in property <bool> web;
     callback change-thinking();
     callback change-web();
@@ -396,7 +395,7 @@ export component ChatWindow inherits Window {
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
-            Setting { name: "Размышления"; value: root.thinking; on: root.thinking-on; clicked => { root.change-thinking(); input.focus(); } }
+            Setting { name: "Размышления"; value: root.thinking ? "включены" : "выключены"; on: root.thinking; clicked => { root.change-thinking(); input.focus(); } }
             Setting { name: "Интернет"; value: root.web ? "включён" : "выключен"; on: root.web; clicked => { root.change-web(); input.focus(); } }
         }
     }

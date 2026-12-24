@@ -169,8 +169,8 @@ try {
   Wait-For 'the model searches the web and answers' { (Get-ChatText) -match 'found it' -and (Get-Calls) -match 'chat search chat$' } 10
   Push-Chat 'Интернет: включён'
   Wait-For 'the web can be switched off' { (Get-ChatText) -match 'Интернет: выключен' } 5
-  Push-Chat 'Размышления: обычные'
-  Wait-For 'thinking can be changed' { (Get-ChatText) -match 'Размышления: глубокие' } 5
+  Push-Chat 'Размышления: включены'
+  Wait-For 'thinking can be switched off' { (Get-ChatText) -match 'Размышления: выключены' } 5
   Send-Question 'ещё'
   Wait-For 'without the web the model answers at once' { $t = Get-ChatText; $t -match 'Копировать ответ' -and (Get-Calls) -match 'chat search chat chat$' } 10
   $before = Get-Calls
