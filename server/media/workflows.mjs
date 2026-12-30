@@ -277,7 +277,9 @@ function model3d({ seed }, images) {
   return { nodes, save, model: 'Pixal3D' };
 }
 
-// ACE Music V1 Flash (https://acemusic.ai) writes a score first, then the song. `seconds` is a limit: the song may end earlier.
+// ACE Music V1 Flash (https://acemusic.ai) writes a score first, then the song. The score is written for `seconds`, and the song
+// gets a little more: with the same limit for both, some songs were cut off before their last note.
+const TO_FINISH = 15;
 const MOST_WORDS = 4000; // the model reads 4096 characters of the description and the lyrics together, with their headings
 function music({ prompt, lyrics = '', seed, seconds = 180 }) {
   if (!(seconds >= 5 && seconds <= 600)) throw new Error('music is 5 to 600 seconds long');
@@ -287,7 +289,7 @@ function music({ prompt, lyrics = '', seed, seconds = 180 }) {
   const all = add('CheckpointLoaderSimple', { ckpt_name: 'ace_music_v1_flash_int8_convrot.safetensors' });
   const song = { clip: all(1), caption: prompt, lyrics, duration: seconds, seed, loop_depth: 2 };
   const score = add('AceMusicFlashGenerateABC', { ...song, plan_mode: 'generate', max_abc_tokens: 8192 });
-  const text = add('TextEncodeAceMusicFlash', { ...song, use_abc: false, plan_mode: 'use supplied plan', 'plan_mode.plan': score(1), abc: score(0) });
+  const text = add('TextEncodeAceMusicFlash', { ...song, duration: Math.min(seconds + TO_FINISH, 600), use_abc: false, plan_mode: 'use supplied plan', 'plan_mode.plan': score(1), abc: score(0) });
   const samples = add('KSampler', { model: all(0), seed, steps: 15, cfg: 1, sampler_name: 'ab3', scheduler: 'simple', positive: text(0),
     negative: add('ConditioningZeroOut', { conditioning: text(0) })(), latent_image: add('EmptyAceMusicFlashLatentAudio', { seconds: text(1), batch_size: 1 })(), denoise: 1 });
   const save = saveSound(add, add('VAEDecodeAudio', { samples: samples(), vae: all(2) })(), 'music');
@@ -295,7 +297,8 @@ function music({ prompt, lyrics = '', seed, seconds = 180 }) {
   return { nodes, save, length, model: 'ACE Music V1 Flash' };
 }
 
-const saveSound = (add, audio, filename_prefix) => add('SaveAudioAdvanced', { audio, filename_prefix, format: 'mp3', 'format.quality': 'V0' });
+// Both models go up to 0.8 dB over full scale, which would be cut off in the file.
+const saveSound = (add, audio, filename_prefix) => add('SaveAudioAdvanced', { audio: add('AudioAdjustVolume', { audio, volume: -1 })(), filename_prefix, format: 'mp3', 'format.quality': 'V0' });
 
 // Stable Audio 3: noises, voices of nature and machines, ambience. Its training texts end with the length.
 const sound = (file, model) => ({ prompt, seed, seconds = 5 }) => {
@@ -318,8 +321,8 @@ const KINDS = {
   views: { make: views, images: [1, 1], prompt: false },
   '3d': { make: model3d, images: [1, 4], prompt: false },
   music: { make: music, images: [0, 0], prompt: true },
-  sound: { make: sound('stable_audio_3_small_sfx.safetensors', 'Stable Audio 3 Small SFX'), images: [0, 0], prompt: true,
-    other: { medium: sound('stable_audio_3_medium.safetensors', 'Stable Audio 3 Medium') } },
+  sound: { make: sound('stable_audio_3_medium.safetensors', 'Stable Audio 3 Medium'), images: [0, 0], prompt: true,
+    other: { small: sound('stable_audio_3_small_sfx.safetensors', 'Stable Audio 3 Small SFX') } },
 };
 
 export function build(kind, params, images) {

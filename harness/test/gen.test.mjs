@@ -70,8 +70,8 @@ test('every kind builds a graph and brings its file back', async () => {
     [['3d', picture, picture, picture, picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
     [['music', 'calm piano'], '.mp3', 'SaveAudioAdvanced', 'ACE Music V1 Flash'],
     [['music', 'a rock song', '--lyrics', words, '--seconds', '240'], '.mp3', 'SaveAudioAdvanced', 'ACE Music V1 Flash'],
-    [['sound', 'a door creaks', '--seconds', '3'], '.mp3', 'SaveAudioAdvanced', 'Stable Audio 3 Small SFX'],
-    [['sound', 'a door creaks', '--model', 'medium'], '.mp3', 'SaveAudioAdvanced', 'Stable Audio 3 Medium'],
+    [['sound', 'a door creaks', '--seconds', '3'], '.mp3', 'SaveAudioAdvanced', 'Stable Audio 3 Medium'],
+    [['sound', 'a door creaks', '--model', 'small'], '.mp3', 'SaveAudioAdvanced', 'Stable Audio 3 Small SFX'],
   ]) {
     const r = await gen([...args, '--out', out(`${args[0]}-result`), '--seed', '7']);
     assert.equal(r.saved.length, 1);

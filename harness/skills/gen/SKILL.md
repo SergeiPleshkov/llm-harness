@@ -35,7 +35,7 @@ node "$HOME/.llm-harness/repo/harness/gen/gen.mjs" sound "<what is heard>" [--se
 - Music: describe the style in English (genre, mood, tempo in BPM, key, instruments, how the parts differ, the voice and the
   language of the lyrics). The lyrics go into a UTF-8 text file, in the language of the song, every part after a line like
   `[Verse]`, `[Chorus]`, `[Bridge]` or `[Outro]`; without the file there is no voice. Both together have at most 4000
-  characters. `--seconds` (up to 600) is a limit: a song ends by itself when its words end. Do not imitate a real singer.
+  characters. `--seconds` (up to 600) is about how long it becomes. Do not imitate a real singer.
 - Sounds: say in English what sounds, its material, near or far, the room, and how the sound begins and ends; 1 to 120
   seconds, 1 to 3 for a blow or a click. `sound` is not for music or speech.
 - You cannot hear the result, so say that you have not checked how it sounds.

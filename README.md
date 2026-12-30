@@ -207,7 +207,7 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
 | videos, `--model wan` | Wan 2.2 14B with the 4-step LoRA | Apache 2.0 |
 | 3D | Pixal3D; `media-server` then turns the model upright | MIT, its DINOv3 encoder has its own license |
 | songs and music | [ACE Music](https://acemusic.ai) V1 Flash | its Community License: free below $500,000 yearly revenue, not for a service that sells music; a program that uses it shows a link to ACE Music |
-| sounds | Stable Audio 3 | Stability AI Community License: free below $1M yearly revenue |
+| sounds | Stable Audio 3 Medium; `--model small`: Small SFX | Stability AI Community License: free below $1M yearly revenue |
 
 Only these fixed workflows are reachable from the network. ComfyUI itself listens on 127.0.0.1, without custom nodes.
 

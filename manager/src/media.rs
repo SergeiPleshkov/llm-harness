@@ -118,7 +118,7 @@ pub fn tools() -> Vec<Value> {
         tool("make_music", "Make a song with a voice, or music without words. Up to 10 minutes.", json!({
             "style": { "type": "string", "description": "In English: the sound, not the words: genre, mood, tempo in BPM, key, instruments, how the parts of the piece differ, the production. For a song also the singer's voice and the language of the lyrics. Expand a short request yourself." },
             "lyrics": { "type": "string", "description": "The words of the song, in the language the user wants, by default that of the user. Write them yourself, well rhymed, unless the user gave them. Every part begins with a line like [Verse], [Chorus], [Bridge] or [Outro]. Two verses and a chorus take about two minutes. Leave it out for music without words." },
-            "seconds": { "type": "number", "minimum": 5, "maximum": LONGEST_MUSIC, "description": "The longest it may be; a song ends by itself when its words end. Default 180 for a song, 60 without words" },
+            "seconds": { "type": "number", "minimum": 5, "maximum": LONGEST_MUSIC, "description": "about how long it becomes. Default 180 for a song, 60 without words" },
         }), &["style"]),
         tool("make_sound", "Make a sound effect or the sound of a place: a door, steps, rain, a machine, a signal. Not for music or speech.", json!({
             "prompt": { "type": "string", "description": "In English: what sounds and its material, near or far, the room or the open air, how the sound begins, changes and ends." },
