@@ -279,7 +279,8 @@ function model3d({ seed }, images) {
 
 // ACE Music V1 Flash (https://acemusic.ai) writes a score first, then the song. The score is written for `seconds`, and the song
 // gets a little more: with the same limit for both, some songs were cut off before their last note.
-const TO_FINISH = 15;
+// Not much for a short piece, which may use all of it.
+const toFinish = (seconds) => Math.min(15, seconds / 10);
 // Short pieces stop at full volume all the same, so the end of each is faded out: multiplied by a ramp from 1 to 0, a file
 // that media-server puts beside the pictures.
 const FADE = 3;
@@ -308,7 +309,7 @@ function music({ prompt, lyrics = '', seed, seconds = 180 }) {
   const all = add('CheckpointLoaderSimple', { ckpt_name: 'ace_music_v1_flash_int8_convrot.safetensors' });
   const song = { clip: all(1), caption: prompt, lyrics, duration: seconds, seed, loop_depth: 2 };
   const score = add('AceMusicFlashGenerateABC', { ...song, plan_mode: 'generate', max_abc_tokens: 8192 });
-  const text = add('TextEncodeAceMusicFlash', { ...song, duration: Math.min(seconds + TO_FINISH, 600), use_abc: false, plan_mode: 'use supplied plan', 'plan_mode.plan': score(1), abc: score(0) });
+  const text = add('TextEncodeAceMusicFlash', { ...song, duration: Math.min(seconds + toFinish(seconds), 600), use_abc: false, plan_mode: 'use supplied plan', 'plan_mode.plan': score(1), abc: score(0) });
   const samples = add('KSampler', { model: all(0), seed, steps: 15, cfg: 1, sampler_name: 'ab3', scheduler: 'simple', positive: text(0),
     negative: add('ConditioningZeroOut', { conditioning: text(0) })(), latent_image: add('EmptyAceMusicFlashLatentAudio', { seconds: text(1), batch_size: 1 })(), denoise: 1 });
   const save = saveSound(add, fadeOut(add, listen(add, samples(), all(2)), text(1)), 'music');
