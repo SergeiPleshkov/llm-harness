@@ -80,7 +80,7 @@ test('every kind builds a graph and brings its file back', async () => {
     assert.equal(r.model, model);
     assert.equal(r.seed, 7);
   }
-  assert.deepEqual(fs.readdirSync(path.join(work, 'input')), [], 'pictures sent by the client are removed');
+  assert.deepEqual(fs.readdirSync(path.join(work, 'input')), ['fade-out.wav'], 'pictures sent by the client are removed');
   assert.deepEqual(fs.readdirSync(path.join(work, 'output')).filter((f) => f !== 'calls.json'), [], 'results are removed');
 });
 

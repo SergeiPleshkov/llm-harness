@@ -19,7 +19,7 @@ http.createServer((req, res) => {
     const graph = JSON.parse(body).prompt, id = `p${Object.keys(history).length + 1}`;
     const text = JSON.stringify(graph);
     for (const n of Object.values(graph)) {
-      if (n.class_type === 'LoadImage' && !fs.existsSync(path.join(arg('input-directory'), n.inputs.image))) { res.writeHead(400); return res.end('no input picture'); }
+      if (['LoadImage', 'LoadAudio'].includes(n.class_type) && !fs.existsSync(path.join(arg('input-directory'), n.inputs.image ?? n.inputs.audio))) { res.writeHead(400); return res.end('no input picture'); }
       for (const v of Object.values(n.inputs)) if (Array.isArray(v) && !graph[v[0]]) { res.writeHead(400); return res.end('broken link'); }
     }
     if (text.includes('boom')) history[id] = { status: { status_str: 'error', messages: [['execution_error', { node_type: 'KSampler', exception_message: 'out of memory' }]] } };

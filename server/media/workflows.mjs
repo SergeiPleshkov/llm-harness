@@ -280,6 +280,25 @@ function model3d({ seed }, images) {
 // ACE Music V1 Flash (https://acemusic.ai) writes a score first, then the song. The score is written for `seconds`, and the song
 // gets a little more: with the same limit for both, some songs were cut off before their last note.
 const TO_FINISH = 15;
+// Short pieces stop at full volume all the same, so the end of each is faded out: multiplied by a ramp from 1 to 0, a file
+// that media-server puts beside the pictures.
+const FADE = 3;
+export const RAMP = 'fade-out.wav';
+export function ramp(rate = 48000) {
+  const count = FADE * rate, wav = Buffer.alloc(44 + 2 * count);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + 2 * count, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(2 * rate, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(2 * count, 40);
+  for (let i = 0; i < count; i++) wav.writeInt16LE(Math.round(32767 * Math.cos(Math.PI / 2 * i / (count - 1)) ** 2), 44 + 2 * i);
+  return wav;
+}
+
+function fadeOut(add, audio, length) {
+  const before = add('ComfyMathExpression', { expression: `max(a-${FADE},0.1)`, 'values.a': length });
+  const end = add('TrimAudioDuration', { audio, start_index: -FADE, duration: FADE });
+  const quieter = add('AudioMerge', { audio1: end(), audio2: add('LoadAudio', { audio: RAMP })(), merge_method: 'multiply' });
+  return add('AudioConcat', { audio1: add('TrimAudioDuration', { audio, start_index: 0, duration: before(0) })(), audio2: quieter(), direction: 'after' })();
+}
 const MOST_WORDS = 4000; // the model reads 4096 characters of the description and the lyrics together, with their headings
 function music({ prompt, lyrics = '', seed, seconds = 180 }) {
   if (!(seconds >= 5 && seconds <= 600)) throw new Error('music is 5 to 600 seconds long');
@@ -292,13 +311,14 @@ function music({ prompt, lyrics = '', seed, seconds = 180 }) {
   const text = add('TextEncodeAceMusicFlash', { ...song, duration: Math.min(seconds + TO_FINISH, 600), use_abc: false, plan_mode: 'use supplied plan', 'plan_mode.plan': score(1), abc: score(0) });
   const samples = add('KSampler', { model: all(0), seed, steps: 15, cfg: 1, sampler_name: 'ab3', scheduler: 'simple', positive: text(0),
     negative: add('ConditioningZeroOut', { conditioning: text(0) })(), latent_image: add('EmptyAceMusicFlashLatentAudio', { seconds: text(1), batch_size: 1 })(), denoise: 1 });
-  const save = saveSound(add, add('VAEDecodeAudio', { samples: samples(), vae: all(2) })(), 'music');
+  const save = saveSound(add, fadeOut(add, listen(add, samples(), all(2)), text(1)), 'music');
   const length = add('PreviewAny', { source: text(1) });
   return { nodes, save, length, model: 'ACE Music V1 Flash' };
 }
 
-// Both models go up to 0.8 dB over full scale, which would be cut off in the file.
-const saveSound = (add, audio, filename_prefix) => add('SaveAudioAdvanced', { audio: add('AudioAdjustVolume', { audio, volume: -1 })(), filename_prefix, format: 'mp3', 'format.quality': 'V0' });
+// Both models go up to 1.5 dB over full scale, which would be cut off in the file.
+const listen = (add, samples, vae) => add('AudioAdjustVolume', { audio: add('VAEDecodeAudio', { samples, vae })(), volume: -2 })();
+const saveSound = (add, audio, filename_prefix) => add('SaveAudioAdvanced', { audio, filename_prefix, format: 'mp3', 'format.quality': 'V0' });
 
 // Stable Audio 3: noises, voices of nature and machines, ambience. Its training texts end with the length.
 const sound = (file, model) => ({ prompt, seed, seconds = 5 }) => {
@@ -310,7 +330,7 @@ const sound = (file, model) => ({ prompt, seed, seconds = 5 }) => {
   const samples = add('KSampler', { model: all(0), seed, steps: 8, cfg: 1, sampler_name: 'lcm', scheduler: 'simple',
     positive: text(`${prompt.trim().replace(/\.$/, '')}. Length: ${Math.round(seconds)} seconds`), negative: text(''),
     latent_image: add('EmptyLatentAudio', { seconds, batch_size: 1 })(), denoise: 1 });
-  const save = saveSound(add, add('VAEDecodeAudio', { samples: samples(), vae: all(2) })(), 'sound');
+  const save = saveSound(add, listen(add, samples(), all(2)), 'sound');
   return { nodes, save, model };
 };
 

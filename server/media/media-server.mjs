@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { level } from './level.mjs';
-import { build } from './workflows.mjs';
+import { RAMP, build, ramp } from './workflows.mjs';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
 const port = Number(arg('port'));
@@ -32,6 +32,7 @@ const freePort = () => new Promise((resolve, reject) => {
 const input = path.join(work, 'input'), output = path.join(work, 'output');
 fs.rmSync(work, { recursive: true, force: true }); // leftovers of a run that a game interrupted
 for (const d of [input, output]) fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(path.join(input, RAMP), ramp());
 
 const comfyPort = await freePort();
 const comfy = `http://127.0.0.1:${comfyPort}`;
