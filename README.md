@@ -20,18 +20,18 @@ It keeps Claude Code on the subscription and hands work to a separate executor (
   `--executor qwen` uses only the local model (e.g. for an unattended overnight run with `--timeout-min 480`).
 - **`shunt`**: big reads (files over ~100 KB, many files, long logs, screenshots) go to Qwen, which answers with
   `path:line` citations, so the raw content never fills Claude's context. A Read hook nudges Claude to use it.
-- **`gen`**: pictures, picture edits, videos with sound (up to 10 seconds) and textured 3D models from the same GPU, by a request to Claude Code or
-  from a terminal. Optional, needs about 165 GB for ComfyUI and the models.
+- **`gen`**: pictures, picture edits, videos with sound (up to 10 seconds), textured 3D models, songs, music and sound effects from the same GPU, by a request to Claude Code or
+  from a terminal. Optional, needs about 185 GB for ComfyUI and the models.
 - **Status line**: `[Opus …] · repo · ctx 12% · ● Qwen` shows whether the local model is available.
 - **`ask`**: one-shot questions to the local model from any terminal, falls back to Claude Haiku.
 - **Chat in LLM Manager**: the button "Чат" opens a window to talk to the local model, on the desktop and on clients. Enter
   sends, Shift+Enter makes a new line. During a game a question waits for its end. Pictures can
   be pasted or dropped into the window. All computers have the same conversations: the
   desktop keeps them in `~/.llm-harness/chats`, clients have a copy there; "История" opens and deletes them. Pictures,
-  videos and 3D models stay on the computer where you added or asked for them; "Скачать" copies one to another. The model
+  videos, 3D models and sounds stay on the computer where you added or asked for them; "Скачать" copies one to another. The model
   searches the web and reads pages when an answer needs facts, and links its sources. Two switches under the field:
   "Размышления" (without them answers come about three times faster and are less careful) and "Интернет".
-  With the optional media models it also makes pictures, videos and 3D models, or changes a picture, when you ask for it in
+  With the optional media models it also makes pictures, videos, 3D models, songs and sounds, or changes a picture, when you ask for it in
   words; a click on the result opens it.
 - **Web chat with web search**: llama-server's built-in web UI plus a small MCP server with `web_search` (Exa,
   or Parallel and DuckDuckGo while that one refuses; no key) and `web_fetch` (refuses local and private addresses).
@@ -106,7 +106,7 @@ With less VRAM, pick a smaller quant or context in [server/server.json](server/s
 | `server/mcp/web.mjs` | MCP server for both chats: `web_search`, `web_fetch` |
 | `server/bench.ps1` | decode, prefill, tool-call and vision checks |
 | `harness/hooks/` | SessionStart (status + delegation policy), PreToolUse(Read) (big files -> shunt) |
-| `harness/qexec/`, `harness/shunt/`, `harness/gen/` | the delegation tools and the picture, video and 3D generator; `harness/skills/` tells Claude how to use them |
+| `harness/qexec/`, `harness/shunt/`, `harness/gen/` | the delegation tools and the generator of pictures, videos, 3D models and sounds; `harness/skills/` tells Claude how to use them |
 | `harness/lib/backend.mjs` | finds a healthy endpoint, cached for 30 s |
 | `harness/lib/queue.mjs` | waiting for a game to end, one task at a time, reports to LLM Manager |
 | `client/` | `install.sh` puts LLM Manager on a Mac, `install-windows.ps1` (called by the program) on a Windows client; `ask`, its installer for the Mac, the Continue installer |
@@ -185,13 +185,13 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
 
 </details>
 
-### Optional: pictures, videos and 3D
+### Optional: pictures, videos, 3D, music and sounds
 
 1. Unpack `ComfyUI_windows_portable_nvidia.7z` from the [ComfyUI releases](https://github.com/Comfy-Org/ComfyUI/releases)
    (0.49.0 is tested) into `C:\llm\comfy`.
 2. Put the files listed under `FILES` in [workflows.mjs](server/media/workflows.mjs) into
    `C:\llm\comfy\ComfyUI_windows_portable\ComfyUI\models\<folder>`. They are on Hugging Face.
-   Without a login: Comfy-Org (Z-Image-Turbo, Wan 2.2, Pixal3D, MoGe, BiRefNet, FLUX.2 VAE) and
+   Without a login: Comfy-Org (Z-Image-Turbo, Wan 2.2, Pixal3D, MoGe, BiRefNet, FLUX.2 VAE, ACE-Music-V1-Flash, stable-audio-3) and
    black-forest-labs/FLUX.2-klein-4b-fp8. After signing in and accepting the license on the page of the model:
    [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5), whose license page also allows Lightricks to use your
    contact details for advertising, and
@@ -206,6 +206,8 @@ Cyrillic text through a pipe as `?`; run `$OutputEncoding = [Text.Encoding]::UTF
 | videos with sound | LTX-2.5 | LTX-2.x Community License: free below $10M yearly revenue; published videos must be marked as made by AI |
 | videos, `--model wan` | Wan 2.2 14B with the 4-step LoRA | Apache 2.0 |
 | 3D | Pixal3D; `media-server` then turns the model upright | MIT, its DINOv3 encoder has its own license |
+| songs and music | [ACE Music](https://acemusic.ai) V1 Flash | its Community License: free below $500,000 yearly revenue, not for a service that sells music; a program that uses it shows a link to ACE Music |
+| sounds | Stable Audio 3 | Stability AI Community License: free below $1M yearly revenue |
 
 Only these fixed workflows are reachable from the network. ComfyUI itself listens on 127.0.0.1, without custom nodes.
 
@@ -304,8 +306,10 @@ A server that was set up before 1.7.0 keeps its `server.json`: copy `sampling`, 
   process, so closing its session or rebooting interrupts the task: `qexec.mjs resume <id>` starts it again.
 - **Pictures and videos in the chat**: "нарисуй…", "сделай видео на 8 секунд, как…", "оживи эту картинку", "сделай из неё 3D-модель". The language model
   writes the request and leaves the GPU to the media model, so the next question after that waits until it is loaded again.
-- **`gen`**: ask Claude Code for a picture, a video or a 3D model, or run `node harness/gen/gen.mjs image "a red cube"`
-  (also `edit`, `video`, `3d`).
+- **Songs and sounds in the chat**: "сочини песню про …", "сделай спокойную музыку для видео", "сделай звук скрипящей двери". The model writes the
+  words of a song itself unless you give them. A click on the result plays it. Music is made with [ACE Music](https://acemusic.ai).
+- **`gen`**: ask Claude Code for a picture, a video, a 3D model, a song or a sound, or run `node harness/gen/gen.mjs image "a red cube"`
+  (also `edit`, `video`, `3d`, `music`, `sound`).
 - **`ask "question"`**, `cat log | ask "what failed?"`, `ask --image shot.png "what is wrong?"`, `ask --claude …`.
 - **Web chat**: open `http://<desktop-tailscale-ip>:8080/upstream/heavy/` and sign in with any user name and the API
   key as the password. The model can search the web

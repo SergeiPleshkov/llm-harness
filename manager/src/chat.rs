@@ -263,7 +263,7 @@ impl Chat {
             self.history.save(file, &self.messages, self.seen).map(|(file, version)| (self.file, self.seen) = (Some(file), Some(version)))
         };
         if saved.is_ok() {
-            // A video stays on the disk only.
+            // A video or a sound stays on the disk only.
             self.messages.iter_mut().flat_map(|m| &mut m.made).for_each(|f| f.data = None);
         }
         self.note = saved.err().map(|e| format!("Разговор не сохранился: {e}"));
@@ -434,7 +434,7 @@ impl Chat {
     fn made_row(&self, made: &Made) -> ChatRow {
         let file = self.file.map(|id| self.history.picture(id, &made.name).display().to_string());
         let picture = made.picture.as_ref().map(Picture::image).unwrap_or_default();
-        let made_row = ChatRow { picture, file: file.unwrap_or_default().into(), video: made.is_video(), ..row(RowKind::Made, &made.title()) };
+        let made_row = ChatRow { picture, file: file.unwrap_or_default().into(), video: made.is_video(), sound: made.is_sound(), credit: if made.is_music() { media::MUSIC_CREDIT } else { "" }.into(), ..row(RowKind::Made, &made.title()) };
         if made.missing { self.elsewhere(&made.name, made_row) } else { made_row }
     }
 
@@ -503,7 +503,7 @@ enum Part {
 }
 
 fn row(kind: RowKind, plain: &str) -> ChatRow {
-    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default(), file: Default::default(), video: false, missing: false, waiting: false }
+    ChatRow { kind, plain: plain.into(), text: StyledText::default(), picture: Default::default(), file: Default::default(), video: false, sound: false, credit: Default::default(), missing: false, waiting: false }
 }
 
 fn answer_rows(answer: &str) -> Vec<ChatRow> {
@@ -721,6 +721,12 @@ mod tests {
         let row = chat.rows.row_data(3).unwrap();
         assert!(row.video && row.plain == "Видео, 5 с" && std::fs::read(row.file.as_str()).unwrap() == b"film");
         assert!(chat.messages[1].made[1].data.is_none());
+
+        // Music names its model, as its license asks; a sound does not.
+        let song = |tool: &str| Made { name: "17.mp3".into(), tool: tool.into(), arguments: json!({ "seconds": 65 }), data: None, picture: None, poster: None, missing: false };
+        let (music, sound) = (chat.made_row(&song("make_music")), chat.made_row(&song("make_sound")));
+        assert!(music.sound && !music.video && music.plain == "Музыка, 1:05" && music.credit == media::MUSIC_CREDIT);
+        assert!(sound.sound && sound.credit.is_empty());
 
         // The next question shows the model its picture; after a restart too.
         let mut chat = Chat::new(History::new(folder.clone()));

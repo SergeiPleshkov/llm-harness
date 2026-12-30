@@ -55,10 +55,11 @@ http.createServer(async (req, res) => {
   let body = '';
   for await (const c of req) body += c;
   if (req.url === '/v1/models') return res.end('{"data":[{"id":"chat"},{"id":"media"}]}');
-  if (req.url === '/upstream/media/generate') { made.push(JSON.parse(body)); return res.end(`{"status":"running","seconds":5}\n${JSON.stringify({ files: [{ name: 'video_1.mp4', data: Buffer.from('film').toString('base64') }] })}\n`); }
+  if (req.url === '/upstream/media/generate') { made.push(JSON.parse(body)); return res.end(`{"status":"running","seconds":5}\n${JSON.stringify({ length: 151.2, files: [{ name: made.at(-1).kind === 'music' ? 'music_1.mp3' : 'video_1.mp4', data: Buffer.from('film').toString('base64') }] })}\n`); }
   if (req.url !== '/v1/chat/completions' || req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401); return res.end(); }
   questions.push(JSON.parse(body).messages.at(-1).content);
   if (questions.at(-1) === 'film') return res.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'make_video', arguments: '{"prompt":"a cat"}' } }] } }] })}\n\ndata: [DONE]\n\n`);
+  if (questions.at(-1) === 'song') return res.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'make_music', arguments: '{"style":"rock","lyrics":"la"}' } }] } }] })}\n\ndata: [DONE]\n\n`);
   const text = 'Вот **пример**:\n\n```js\nconst a = 1;\n```\n\n| Имя | Число |\n|---|---|\n| раз | 1 |\n';
   res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`);
 }).listen(8080, '127.0.0.1').unref();
@@ -246,6 +247,11 @@ try {
   await ask('the video', (messages) => messages.at(-1).made?.[0].name);
   await sleep(1000);
   shot('12-chat-video');
+  type('song');
+  await waitFor('a song is made', () => made[1]?.kind === 'music', 10);
+  await ask('the song', (messages) => messages.at(-1).made?.[0].name);
+  await sleep(1000);
+  shot('13-chat-music');
   spawnSync('osascript', ['-e', 'tell application "System Events" to key code 13 using command down'], { timeout: 20000 });
   await waitFor('the main window is left', () => windows() === '1' && frame()[0] === x, 8);
   const jumps = fs.readFileSync(path.join(home, 'logs/manager.log'), 'utf8').split('\n').filter((l) => l.includes('jumped'));

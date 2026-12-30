@@ -1,5 +1,5 @@
 //! One history for all computers: the server has it, a client keeps a copy, so that old conversations can be read while the
-//! server is off. Only the conversations are the same everywhere: their pictures, videos and 3D models go to another computer
+//! server is off. Only the conversations are the same everywhere: their pictures, videos, 3D models and sounds go to another computer
 //! when its user asks for them there. `run` exchanges what has changed on either side since the last time. What was last the same on both is
 //! in chats/sync.json, so the clocks of the computers do not matter.
 

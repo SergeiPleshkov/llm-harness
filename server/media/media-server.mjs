@@ -1,11 +1,11 @@
 // media-server: starts ComfyUI and offers one route, POST /generate, for the fixed set of workflows in workflows.mjs.
-// llama-swap runs it as the model "media", so pictures, videos and 3D share the GPU with the language model.
+// llama-swap runs it as the model "media", so pictures, videos, 3D and sounds share the GPU with the language model.
 // Why not ComfyUI itself behind llama-swap: ComfyUI answers a prompt at once and works in the background, so llama-swap
 // would think it idle and could unload it halfway (llama-swap issue 1252). Here the request stays open until the files
 // are ready. It also keeps ComfyUI's own API, which can run arbitrary graphs, off the network.
 //   node media-server.mjs --port N --comfy <ComfyUI_windows_portable> [--work <folder for temporary files>]
 // Answer: NDJSON lines {"status": "...", "seconds": n} and at the end {"files": [{name, data}], ...} or {"error": "..."}.
-// A video also has "poster", a PNG of one of its frames.
+// A video also has "poster", a PNG of one of its frames; music has "length", its real length in seconds.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -67,7 +67,7 @@ async function generate(req, gone, say) {
   let id;
   try {
     const seed = Number.isSafeInteger(req.seed) && req.seed >= 0 ? req.seed : crypto.randomInt(2 ** 47);
-    const { graph, node, poster, info } = build(req.kind, { ...req, seed }, images);
+    const { graph, node, poster, length, info } = build(req.kind, { ...req, seed }, images);
     ({ prompt_id: id } = await api('/prompt', { prompt: graph }));
     const started = Date.now();
     for (let last = 0; ;) {
@@ -89,6 +89,7 @@ async function generate(req, gone, say) {
         if (poster) {
           for (const f of written(poster)) { info.poster = fs.readFileSync(f).toString('base64'); fs.rmSync(f, { force: true }); }
         }
+        if (length) info.length = Number(h.outputs?.[length]?.text?.[0]) || undefined;
         return { files: files.map((f) => {
           let data = fs.readFileSync(f);
           fs.rmSync(f, { force: true });

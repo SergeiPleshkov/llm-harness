@@ -10,6 +10,9 @@ export struct ChatRow {
     // Of `made`: what the model has made for the user.
     file: string,
     video: bool,
+    sound: bool,
+    // The site of the model that made it, where its license asks for a link.
+    credit: string,
     // The file is on another computer; `waiting`: the user has asked for a copy.
     missing: bool,
     waiting: bool,
@@ -115,14 +118,15 @@ component Item inherits VerticalLayout {
                 property <bool> shown: root.item.picture.width > 0;
                 property <float> scale: min(1, 340 / max(1, max(root.item.picture.width, root.item.picture.height)));
                 width: self.shown ? root.item.picture.width * self.scale * 1px : 220px;
-                height: self.shown ? root.item.picture.height * self.scale * 1px : 110px;
+                height: self.shown ? root.item.picture.height * self.scale * 1px : root.item.sound ? 72px : 110px;
+                border-radius: root.item.sound ? 8px : 0px;
                 background: #121C2D;
                 accessible-role: button;
                 accessible-label: "Открыть: " + root.item.plain;
                 accessible-action-default => { root.open-file(root.item.file); }
                 Image { width: 100%; height: 100%; source: root.item.picture; accessible-role: none; }
                 open := TouchArea { mouse-cursor: pointer; clicked => { root.open-file(root.item.file); } }
-                if root.item.video: Rectangle {
+                if root.item.video || root.item.sound: Rectangle {
                     width: 52px;
                     height: 52px;
                     border-radius: 26px;
@@ -145,6 +149,7 @@ component Item inherits VerticalLayout {
             spacing: 14px;
             Text { text: root.item.plain; color: #91A8C4; font-size: 12px; }
             Link { text: "Сохранить в «Загрузки»"; clicked => { root.save-file(root.item.file); } }
+            if root.item.credit != "": Link { text: "ACE Music"; clicked => { root.open-link(root.item.credit); } }
         }
     }
     if root.item.kind == RowKind.text: StyledText {

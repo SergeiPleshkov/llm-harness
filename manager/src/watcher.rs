@@ -673,7 +673,7 @@ impl Watcher {
                     Some((swap, model)) => {
                         let media = model["id"] == "media";
                         let alias = model["aliases"][0].as_str().or(model["id"].as_str()).unwrap_or("?");
-                        let name = if media { "Картинки, видео и 3D" } else { alias };
+                        let name = if media { "Картинки, видео, 3D и звук" } else { alias };
                         if model["state"] == "starting" {
                             (State::Loading, "Загружается".into(), format!("{name}\n{}", self.memory_text), FREE_GPU, "")
                         } else {

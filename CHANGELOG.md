@@ -6,6 +6,14 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
+## 1.10.0 - 2026-12-30
+
+- The chat makes songs, music and sounds when it is asked to: "сочини весёлую песню про кота", "сделай звук дождя по крыше". Songs are up to 10
+  minutes long, with words in Russian and 29 other languages. A click plays the result, "Сохранить в «Загрузки»" keeps a copy.
+- `gen music` and `gen sound` do the same for Claude Code and the terminal.
+- It needs two more models on the desktop, ACE Music V1 Flash and Stable Audio 3: see README. Update the desktop before the clients:
+  an older version does not know these files.
+
 ## 1.9.0 - 2026-12-24
 
 - Pictures, videos and 3D models stay on the computer where they were added or asked for. Other computers get the conversation

@@ -7,7 +7,7 @@ import path from 'node:path';
 const arg = (n) => process.argv[process.argv.indexOf(`--${n}`) + 1];
 const history = {}, log = [];
 const note = (what) => { log.push(what); fs.writeFileSync(path.join(arg('output-directory'), 'calls.json'), JSON.stringify(log)); };
-const EXT = { SaveImage: 'png', SaveVideo: 'mp4', Save3DAdvanced: 'glb' };
+const EXT = { SaveImage: 'png', SaveVideo: 'mp4', Save3DAdvanced: 'glb', SaveAudioAdvanced: 'mp3' };
 http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; });
@@ -26,10 +26,11 @@ http.createServer((req, res) => {
     else if (text.includes('hang')) note('hang');
     else {
       const outputs = {};
+      for (const [node, n] of Object.entries(graph)) if (n.class_type === 'PreviewAny') outputs[node] = { text: ['151.2'] };
       for (const [node, { class_type: by, inputs }] of Object.entries(graph).filter(([, n]) => EXT[n.class_type])) {
         const name = `${inputs.filename_prefix}_1.${EXT[by]}`;
         fs.writeFileSync(path.join(arg('output-directory'), name), `made by ${by}`);
-        outputs[node] = by === 'Save3DAdvanced' ? { result: [name, null] } : { images: [{ filename: name, subfolder: '', type: 'output' }] };
+        outputs[node] = by === 'Save3DAdvanced' ? { result: [name, null] } : by === 'SaveAudioAdvanced' ? { audio: [{ filename: name, subfolder: '', type: 'output' }] } : { images: [{ filename: name, subfolder: '', type: 'output' }] };
       }
       history[id] = { status: { status_str: 'success' }, outputs };
     }

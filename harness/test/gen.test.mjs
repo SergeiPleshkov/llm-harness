@@ -51,6 +51,8 @@ for (let i = 0; i < 100; i++) { if (await fetch(`http://127.0.0.1:${port}/health
 
 const picture = path.join(tmp, 'in.png');
 fs.writeFileSync(picture, Buffer.from('89504e470d0a1a0a00000000', 'hex'));
+const words = path.join(tmp, 'words.txt');
+fs.writeFileSync(words, '[Verse]\nСнег идёт');
 const out = (n) => path.join(tmp, n);
 
 test('every kind builds a graph and brings its file back', async () => {
@@ -66,6 +68,10 @@ test('every kind builds a graph and brings its file back', async () => {
     [['views', picture, '--object', 'car', '--front', 'bumper'], '.png', 'SaveImage', 'FLUX 3 Klein'],
     [['3d', picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
     [['3d', picture, picture, picture, picture], '.glb', 'Save3DAdvanced', 'Pixal3D'],
+    [['music', 'calm piano'], '.mp3', 'SaveAudioAdvanced', 'ACE Music V1 Flash'],
+    [['music', 'a rock song', '--lyrics', words, '--seconds', '240'], '.mp3', 'SaveAudioAdvanced', 'ACE Music V1 Flash'],
+    [['sound', 'a door creaks', '--seconds', '3'], '.mp3', 'SaveAudioAdvanced', 'Stable Audio 3 Small SFX'],
+    [['sound', 'a door creaks', '--model', 'medium'], '.mp3', 'SaveAudioAdvanced', 'Stable Audio 3 Medium'],
   ]) {
     const r = await gen([...args, '--out', out(`${args[0]}-result`), '--seed', '7']);
     assert.equal(r.saved.length, 1);
@@ -83,6 +89,13 @@ test('a video comes with one of its frames', async () => {
   const last = JSON.parse((await r.text()).trim().split('\n').at(-1));
   assert.equal(Buffer.from(last.poster, 'base64').toString(), 'made by SaveImage');
   assert.match(last.files[0].name, /\.mp4$/);
+});
+
+test('music comes with its real length, and too many words are refused', async () => {
+  const ask = async (body) => JSON.parse((await (await fetch(`http://127.0.0.1:${port}/generate`, { method: 'POST', body: JSON.stringify(body) })).text()).trim().split('\n').at(-1));
+  assert.equal((await ask({ kind: 'music', prompt: 'a song', lyrics: 'la' })).length, 151.2);
+  assert.match((await ask({ kind: 'music', prompt: 'a song', lyrics: 'ля'.repeat(2000) })).error, /4000 characters/);
+  assert.match((await ask({ kind: 'sound', prompt: 'a bell', seconds: 500 })).error, /1 to 120/);
 });
 
 test('an error of the model is reported, not retried', async () => {
@@ -109,7 +122,8 @@ test('a game: the job is stopped, waits and starts again', async () => {
 
 test('arguments', () => {
   assert.deepEqual(parse(['image', 'p', '--size', '1280x720']).req, { kind: 'image', prompt: 'p', width: 1280, height: 720 });
-  for (const bad of [[], ['image'], ['3d'], ['edit', 'p'], ['image', 'p', 'extra.png'], ['other', 'x'], ['image', 'p', '--size', 'big'], ['image', 'p', '--nope', '1'], ['3d', 'a', 'b']]) assert.throws(() => parse(bad), { code: 2 });
+  assert.deepEqual(parse(['music', 'p', '--lyrics', words]).req, { kind: 'music', prompt: 'p', lyrics: '[Verse]\nСнег идёт' });
+  for (const bad of [['music', 'p', '--lyrics', 'nowhere.txt'], ['sound'], [], ['image'], ['3d'], ['edit', 'p'], ['image', 'p', 'extra.png'], ['other', 'x'], ['image', 'p', '--size', 'big'], ['image', 'p', '--nope', '1'], ['3d', 'a', 'b']]) assert.throws(() => parse(bad), { code: 2 });
   assert.deepEqual(fitSize(1920, 1080, 1280 * 720), [1280, 720]);
   assert.deepEqual(fitSize(1000, 1000, 2048 * 2048), [992, 992]);
   assert.throws(() => fitSize(10, 5000, 1e6));

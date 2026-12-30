@@ -1,4 +1,4 @@
-//! Pictures, videos and 3D models that the model makes for the user in the chat. The desktop's `media` model
+//! Pictures, videos, 3D models, music and sounds that the model makes for the user in the chat. The desktop's `media` model
 //! (server/media/media-server.mjs) does the work, and llama-swap gives it the GPU meanwhile. So nothing is asked of the
 //! language model after that: it would have to be loaded again only to say "done".
 
@@ -13,6 +13,12 @@ pub const MODEL: &str = "media";
 const MOST_PICTURES: u64 = 4;
 const SECONDS: f64 = 5.0;
 const LONGEST: f64 = 10.0;
+const LONGEST_SOUND: f64 = 120.0;
+const LONGEST_MUSIC: f64 = 600.0;
+/// The music model reads no more of the description and the lyrics together.
+const MOST_WORDS: usize = 4000;
+/// Its license asks for this link where its music is shown.
+pub const MUSIC_CREDIT: &str = "https://acemusic.ai";
 
 /// A file in the answer of the model, and the call that made it.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,7 +27,7 @@ pub struct Made {
     pub name: String,
     pub tool: String,
     pub arguments: Value,
-    /// Of a video or a 3D model that is not on the disk yet; from there on only the disk has it.
+    /// Of a video, a 3D model or a sound that is not on the disk yet; from there on only the disk has it.
     pub data: Option<Arc<Vec<u8>>>,
     /// The picture itself; for a video one of its frames, for a 3D model what it was made from.
     pub picture: Option<Picture>,
@@ -40,10 +46,24 @@ impl Made {
         self.name.ends_with(".mp4")
     }
 
+    pub fn is_sound(&self) -> bool {
+        self.name.ends_with(".mp3")
+    }
+
+    pub fn is_music(&self) -> bool {
+        self.is_sound() && self.tool == "make_music"
+    }
+
     /// Under the file in the window.
     pub fn title(&self) -> String {
         match self.name.rsplit('.').next() {
-            Some("mp4") => format!("Видео, {} с", seconds(&self.arguments)),
+            Some("mp4") => format!("Видео, {} с", seconds(&self.arguments, SECONDS, LONGEST)),
+            Some("mp3") if self.is_music() => {
+                let what = if self.arguments["lyrics"].as_str().is_some_and(|l| !l.trim().is_empty()) { "Песня" } else { "Музыка" };
+                let all = seconds(&self.arguments, 0.0, LONGEST_MUSIC) as u64;
+                format!("{what}, {}:{:02}", all / 60, all % 60)
+            }
+            Some("mp3") => format!("Звук, {} с", seconds(&self.arguments, SECONDS, LONGEST_SOUND)),
             Some("glb") => "3D-модель".into(),
             _ => "Картинка".into(),
         }
@@ -56,6 +76,7 @@ pub fn copy_name(file: &Path) -> Option<String> {
     let kind = match name.rsplit_once('.')?.1 {
         "mp4" => "video",
         "glb" => "model",
+        "mp3" => "audio",
         _ => "picture",
     };
     Some(format!("{kind}-{name}"))
@@ -64,9 +85,9 @@ pub fn copy_name(file: &Path) -> Option<String> {
 // --- what the model is told -----------------------------------------------------------------------------------------
 
 pub const PROMPT: &str = "
-- You can make pictures, short videos with sound and 3D models, and change pictures, with the tools make_picture, make_video, make_3d_model and edit_picture. Call one only when the user asks for such a thing, and then at once, without announcing it. What the user left open you decide yourself. The result appears in the window by itself: never write a link to it, and never claim to have made something without a call.
+- You can make pictures, short videos with sound, 3D models, music and sounds, and change pictures, with the tools make_picture, make_video, make_3d_model, make_music, make_sound and edit_picture. Call one only when the user asks for such a thing, and then at once, without announcing it. What the user left open you decide yourself. The result appears in the window by itself: never write a link to it, and never claim to have made something without a call.
 - The pictures of the conversation are numbered: \"Picture 1\" and so on. Use these numbers in the tools.
-- Do not make sexual pictures or videos, and do not put a real person into a scene where they were not.";
+- Do not make sexual pictures or videos, and do not put a real person into a scene where they were not. Do not imitate the voice of a real singer.";
 
 pub fn tools() -> Vec<Value> {
     let shape = json!({ "type": "string", "enum": ["wide", "square", "tall"], "description": "the shape that suits the subject" });
@@ -94,11 +115,20 @@ pub fn tools() -> Vec<Value> {
             "picture": { "type": "integer", "description": "number of the picture that shows the object" },
             "object": { "type": "string", "description": "In English: a full description of the object, when there is no picture of it" },
         }), &[]),
+        tool("make_music", "Make a song with a voice, or music without words. Up to 10 minutes.", json!({
+            "style": { "type": "string", "description": "In English: the sound, not the words: genre, mood, tempo in BPM, key, instruments, how the parts of the piece differ, the production. For a song also the singer's voice and the language of the lyrics. Expand a short request yourself." },
+            "lyrics": { "type": "string", "description": "The words of the song, in the language the user wants, by default that of the user. Write them yourself, well rhymed, unless the user gave them. Every part begins with a line like [Verse], [Chorus], [Bridge] or [Outro]. Two verses and a chorus take about two minutes. Leave it out for music without words." },
+            "seconds": { "type": "number", "minimum": 5, "maximum": LONGEST_MUSIC, "description": "The longest it may be; a song ends by itself when its words end. Default 180 for a song, 60 without words" },
+        }), &["style"]),
+        tool("make_sound", "Make a sound effect or the sound of a place: a door, steps, rain, a machine, a signal. Not for music or speech.", json!({
+            "prompt": { "type": "string", "description": "In English: what sounds and its material, near or far, the room or the open air, how the sound begins, changes and ends." },
+            "seconds": { "type": "number", "minimum": 1, "maximum": LONGEST_SOUND, "description": "1 to 3 for a blow or a click, 3 to 6 for an action, 10 or more for a place. Default 5" },
+        }), &["prompt"]),
     ]
 }
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, "make_picture" | "edit_picture" | "make_video" | "make_3d_model")
+    matches!(name, "make_picture" | "edit_picture" | "make_video" | "make_3d_model" | "make_music" | "make_sound")
 }
 
 /// The answer to a call. `number` is that of the picture, if it is one.
@@ -125,9 +155,9 @@ pub struct Plan {
     pub usual_time: &'static str,
 }
 
-fn seconds(arguments: &Value) -> f64 {
-    let asked = number(&arguments["seconds"]).filter(|s| *s > 0.0).unwrap_or(SECONDS);
-    asked.round().clamp(1.0, LONGEST)
+fn seconds(arguments: &Value, usual: f64, longest: f64) -> f64 {
+    let asked = number(&arguments["seconds"]).filter(|s| *s > 0.0).unwrap_or(usual);
+    asked.round().clamp(1.0, longest)
 }
 
 /// Models also write numbers as text.
@@ -176,7 +206,7 @@ pub fn plan(tool: &str, arguments: &Value, pictures: &[Picture]) -> Result<Plan,
         }
         "make_video" => {
             let first = if arguments["picture"].is_null() { Vec::new() } else { vec![find(&arguments["picture"])?] };
-            let mut request = json!({ "kind": "video", "prompt": needed("prompt")?, "seconds": seconds(arguments) });
+            let mut request = json!({ "kind": "video", "prompt": needed("prompt")?, "seconds": seconds(arguments, SECONDS, LONGEST) });
             // Otherwise the video has the shape of its first frame.
             if first.is_empty() {
                 let shape = if arguments["shape"].is_null() { [1280, 704] } else { size([1280, 704], 960) };
@@ -194,6 +224,19 @@ pub fn plan(tool: &str, arguments: &Value, pictures: &[Picture]) -> Result<Plan,
                 (chosen, _) => (vec![find(chosen)?], None),
             };
             Plan { request: json!({ "kind": "3d" }), pictures: chosen, count: 1, draw_first, doing: "Строит 3D-модель", usual_time: minutes }
+        }
+        "make_music" => {
+            let (style, lyrics) = (needed("style")?, words("lyrics").unwrap_or_default());
+            if style.chars().count() + lyrics.chars().count() > MOST_WORDS {
+                return Err(format!("`style` and `lyrics` together are longer than {MOST_WORDS} characters, make them shorter"));
+            }
+            let most = seconds(arguments, if lyrics.is_empty() { 60.0 } else { 180.0 }, LONGEST_MUSIC).max(5.0);
+            let request = json!({ "kind": "music", "prompt": style, "lyrics": lyrics, "seconds": most });
+            Plan { request, pictures: Vec::new(), count: 1, draw_first: None, doing: "Сочиняет музыку", usual_time: minutes }
+        }
+        "make_sound" => {
+            let request = json!({ "kind": "sound", "prompt": needed("prompt")?, "seconds": seconds(arguments, SECONDS, LONGEST_SOUND) });
+            Plan { request, pictures: Vec::new(), count: 1, draw_first: None, doing: "Делает звук", usual_time: minute }
         }
         _ => return Err(format!("unknown tool: {tool}")),
     })
@@ -227,6 +270,14 @@ pub fn read(answer: &Value, tool: &str, arguments: &Value, source: Option<&Pictu
             // Without a frame the video shows what it began with, a 3D model what it was made from.
             let poster = decode(&answer["poster"]).and_then(|d| Picture::small(&d)).or_else(|| Picture::small(&source?.data));
             Ok(made(picture::new_name(&ending), Some(Arc::new(data)), poster))
+        }
+        "mp3" => {
+            let mut made = made(picture::new_name("mp3"), Some(Arc::new(data)), None);
+            // A song ends by itself; the window shows how long it became.
+            if let Some(length) = answer["length"].as_f64() {
+                made.arguments["seconds"] = json!(length.round());
+            }
+            Ok(made)
         }
         _ => Err(format!("ПК прислал незнакомый файл .{ending}")),
     }
@@ -264,7 +315,12 @@ pub mod tests {
         let model = plan("make_3d_model", json!({ "object": "a mug" })).unwrap();
         assert!(model.pictures.is_empty() && model.draw_first.unwrap()["prompt"].as_str().unwrap().starts_with("a mug. One whole object"));
         assert_eq!(plan("make_3d_model", json!({ "picture": 2, "object": "a mug" })).unwrap().pictures, pictures[1..]);
-        for (tool, arguments) in [("make_video", json!({})), ("make_video", json!({ "prompt": "x", "picture": 3 })), ("edit_picture", json!({ "change": "x", "pictures": [0] })), ("other", json!({}))] {
+        let song = plan("make_music", json!({ "style": "rock", "lyrics": "[Verse]\nСнег «идёт»" })).unwrap();
+        assert_eq!(song.request, json!({ "kind": "music", "prompt": "rock", "lyrics": "[Verse]\nСнег «идёт»", "seconds": 180.0 }));
+        assert_eq!(plan("make_music", json!({ "style": "piano" })).unwrap().request["seconds"], 60.0);
+        assert!(plan("make_music", json!({ "style": "rock", "lyrics": "ля".repeat(2000) })).unwrap_err().contains("shorter"));
+        assert_eq!(plan("make_sound", json!({ "prompt": "a bell", "seconds": 500 })).unwrap().request, json!({ "kind": "sound", "prompt": "a bell", "seconds": 120.0 }));
+        for (tool, arguments) in [("make_music", json!({ "lyrics": "x" })), ("make_sound", json!({})), ("make_video", json!({})), ("make_video", json!({ "prompt": "x", "picture": 3 })), ("edit_picture", json!({ "change": "x", "pictures": [0] })), ("other", json!({}))] {
             assert!(plan(tool, arguments.clone()).is_err(), "{tool} {arguments}");
         }
         assert!(super::plan("make_3d_model", &json!({}), &[]).is_err());
@@ -287,6 +343,12 @@ pub mod tests {
         let made = read(&answer, "make_video", &none, None).unwrap();
         assert!(made.picture.is_some() && !made.is_picture());
         assert!(read(&json!({ "files": [{ "name": "a.exe", "data": "AAAA" }] }), "x", &none, None).is_err() && read(&none, "x", &none, None).is_err());
+        let answer = json!({ "files": [{ "name": "music_1.mp3", "data": encode(b"song") }], "length": 151.2 });
+        let song = read(&answer, "make_music", &json!({ "lyrics": "la", "seconds": 240 }), None).unwrap();
+        assert!(song.is_music() && song.title() == "Песня, 2:31" && song.data.is_some() && song.picture.is_none());
+        assert_eq!(read(&answer, "make_music", &json!({}), None).unwrap().title(), "Музыка, 2:31");
+        let sound = read(&json!({ "files": [{ "name": "sound_1.mp3", "data": encode(b"bang") }] }), "make_sound", &json!({ "seconds": 3 }), None).unwrap();
+        assert!(sound.is_sound() && !sound.is_music() && sound.title() == "Звук, 3 с");
         assert_eq!(copy_name(Path::new("/chats/5-17.glb")).as_deref(), Some("model-17.glb"));
     }
 }

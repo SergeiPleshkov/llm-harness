@@ -65,8 +65,9 @@ static class StubSwap
         }
         if (path == "/upstream/media/generate")
         {
-            lock (gate) File.AppendAllText(log, "video\n");
-            byte[] made = Encoding.UTF8.GetBytes("{\"status\":\"accepted\"}\n{\"files\":[{\"name\":\"video_1.mp4\",\"data\":\"ZmlsbQ==\"}]}\n");
+            bool music = new StreamReader(c.Request.InputStream, Encoding.UTF8).ReadToEnd().Contains("\"music\"");
+            lock (gate) File.AppendAllText(log, music ? "music\n" : "video\n");
+            byte[] made = Encoding.UTF8.GetBytes("{\"status\":\"accepted\"}\n{\"length\":151.2,\"files\":[{\"name\":\"" + (music ? "music_1.mp3" : "video_1.mp4") + "\",\"data\":\"ZmlsbQ==\"}]}\n");
             c.Response.OutputStream.Write(made, 0, made.Length);
             c.Response.Close();
             return;
@@ -85,6 +86,8 @@ static class StubSwap
             }
             if (question.Contains("\u0441\u043d\u0438\u043c\u0438"))   // a question that asks for a video
                 delta = "{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"make_video\",\"arguments\":\"{\\\"prompt\\\":\\\"a cat\\\"}\"}}]}";
+            if (question.Contains("\u0441\u043f\u043e\u0439"))   // a question that asks for a song
+                delta = "{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"make_music\",\"arguments\":\"{\\\"style\\\":\\\"rock\\\",\\\"lyrics\\\":\\\"la\\\"}\"}}]}";
             byte[] answer = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":" + delta + "}]}\n\ndata: [DONE]\n\n");
             c.Response.OutputStream.Write(answer, 0, answer.Length);
             c.Response.Close();

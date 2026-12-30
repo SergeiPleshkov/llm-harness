@@ -1,5 +1,5 @@
 //! Conversations on the disk: one file for each in ~/.llm-harness/chats. The pictures of conversation 5, and
-//! the videos and 3D models that were made in it, lie beside 5.json as 5-<name>. The server has all of them, and every client has a copy: see sync.rs. So the file of a deleted conversation
+//! the videos, 3D models and sounds that were made in it, lie beside 5.json as 5-<name>. The server has all of them, and every client has a copy: see sync.rs. So the file of a deleted conversation
 //! stays, without the messages, to tell the other computers.
 //! The files themselves stay on the computer where they came into the conversation, until the user asks for a copy on
 //! another one: `want`. The version of a conversation is the time of its last change.
@@ -80,7 +80,7 @@ pub fn parse_name(file: &str) -> Option<(u64, Option<&str>)> {
         return Some((number(id)?, None));
     }
     let (id, picture) = file.split_once('-')?;
-    number([".png", ".jpg", ".mp4", ".glb"].iter().find_map(|ending| picture.strip_suffix(ending))?)?;
+    number([".png", ".jpg", ".mp4", ".glb", ".mp3"].iter().find_map(|ending| picture.strip_suffix(ending))?)?;
     Some((number(id)?, Some(picture)))
 }
 
@@ -405,6 +405,7 @@ mod tests {
         assert_eq!(parse_name("5.json"), Some((5, None)));
         assert_eq!(parse_name("5-17.png"), Some((5, Some("17.png"))));
         assert_eq!(parse_name("5-17.mp4"), Some((5, Some("17.mp4"))));
+        assert_eq!(parse_name("5-17.mp3"), Some((5, Some("17.mp3"))));
         for name in ["../5.json", "5-../../x.png", "5-17.exe", "-1.json", "+5.json", "5-.png", "5-1.png.new", ""] {
             assert_eq!(parse_name(name), None, "{name}");
         }

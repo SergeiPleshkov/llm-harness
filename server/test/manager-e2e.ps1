@@ -206,6 +206,9 @@ try {
   $film = Invoke-WebRequest "$u/chats/$($newest.id)-$(@($newest.pictures) -match 'mp4$')" -Headers $auth -UseBasicParsing -TimeoutSec 30
   if ([Text.Encoding]::ASCII.GetString($film.RawContentStream.ToArray()) -ne 'film') { throw 'clients do not get the video' }
   Write-Host 'ok   clients get the video'
+  Send-Question 'спой песню'
+  Wait-For 'the model makes a song, with the link to its maker' { (Get-ChatText) -match 'Песня, 2:31' -and (Get-ChatText) -match 'ACE Music' -and (Get-Calls) -match 'chat music$' } 10
+  Save-Shot 'chat-music' ([IntPtr](Get-Chat).Current.NativeWindowHandle)
   Push-Chat 'История'
   Push-Chat 'Удалить'
   Wait-For 'deleting asks first' { (Get-ChatText) -match 'Точно удалить' } 5

@@ -1,11 +1,13 @@
 // The ComfyUI graphs that media-server offers, taken from ComfyUI's own templates (image_z_image_turbo,
-// image_flux2_klein_image_edit_4b_distilled, video_wan2_2_14B_t2v / _i2v, 3d_pixal3d_trellis2_image_to_model).
+// image_flux2_klein_image_edit_4b_distilled, video_wan2_2_14B_t2v / _i2v, 3d_pixal3d_trellis2_image_to_model,
+// audio_ace_music_flash, audio_stable_audio_3_medium).
 // build() returns the graph, the id of the node that writes the file, for a video that of the node
-// that writes one of its frames, and the name of the model.
+// that writes one of its frames, for music that of the node that tells its length, and the name of the model.
 
 export const FILES = {
   text_encoders: ['qwen_3_4b.safetensors', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', 'qwen3vl_4b_int8_convrot.safetensors',
-    'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'],
+    'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', 't5gemma_b_b_ul2.safetensors'],
+  checkpoints: ['ace_music_v1_flash_int8_convrot.safetensors', 'stable_audio_3_small_sfx.safetensors', 'stable_audio_3_medium.safetensors'],
   vae: ['ae.safetensors', 'flux2-vae.safetensors', 'wan_2.1_vae.safetensors', 'trellis_2_shape_vae_bf16.safetensors', 'trellis_2_texture_vae_bf16.safetensors',
     'ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors'],
   diffusion_models: ['z_image_turbo_bf16.safetensors', 'flux-2-klein-4b-fp8.safetensors', 'pixal3d_int8_convrot.safetensors', 'pixal3d_multiview_int8_convrot.safetensors',
@@ -275,12 +277,49 @@ function model3d({ seed }, images) {
   return { nodes, save, model: 'Pixal3D' };
 }
 
+// ACE Music V1 Flash (https://acemusic.ai) writes a score first, then the song. `seconds` is a limit: the song may end earlier.
+const MOST_WORDS = 4000; // the model reads 4096 characters of the description and the lyrics together, with their headings
+function music({ prompt, lyrics = '', seed, seconds = 180 }) {
+  if (!(seconds >= 5 && seconds <= 600)) throw new Error('music is 5 to 600 seconds long');
+  if (typeof lyrics !== 'string') throw new Error('the lyrics must be text');
+  if ([...prompt].length + [...lyrics].length > MOST_WORDS) throw new Error(`the description and the lyrics together are longer than ${MOST_WORDS} characters`);
+  const { nodes, add } = graph();
+  const all = add('CheckpointLoaderSimple', { ckpt_name: 'ace_music_v1_flash_int8_convrot.safetensors' });
+  const song = { clip: all(1), caption: prompt, lyrics, duration: seconds, seed, loop_depth: 2 };
+  const score = add('AceMusicFlashGenerateABC', { ...song, plan_mode: 'generate', max_abc_tokens: 8192 });
+  const text = add('TextEncodeAceMusicFlash', { ...song, use_abc: false, plan_mode: 'use supplied plan', 'plan_mode.plan': score(1), abc: score(0) });
+  const samples = add('KSampler', { model: all(0), seed, steps: 15, cfg: 1, sampler_name: 'ab3', scheduler: 'simple', positive: text(0),
+    negative: add('ConditioningZeroOut', { conditioning: text(0) })(), latent_image: add('EmptyAceMusicFlashLatentAudio', { seconds: text(1), batch_size: 1 })(), denoise: 1 });
+  const save = saveSound(add, add('VAEDecodeAudio', { samples: samples(), vae: all(2) })(), 'music');
+  const length = add('PreviewAny', { source: text(1) });
+  return { nodes, save, length, model: 'ACE Music V1 Flash' };
+}
+
+const saveSound = (add, audio, filename_prefix) => add('SaveAudioAdvanced', { audio, filename_prefix, format: 'mp3', 'format.quality': 'V0' });
+
+// Stable Audio 3: noises, voices of nature and machines, ambience. Its training texts end with the length.
+const sound = (file, model) => ({ prompt, seed, seconds = 5 }) => {
+  if (!(seconds >= 1 && seconds <= 120)) throw new Error('a sound is 1 to 120 seconds long');
+  const { nodes, add } = graph();
+  const all = add('CheckpointLoaderSimple', { ckpt_name: file });
+  const clip = add('CLIPLoader', { clip_name: 't5gemma_b_b_ul2.safetensors', type: 'stable_audio', device: 'default' });
+  const text = (words) => add('CLIPTextEncode', { text: words, clip: clip() })();
+  const samples = add('KSampler', { model: all(0), seed, steps: 8, cfg: 1, sampler_name: 'lcm', scheduler: 'simple',
+    positive: text(`${prompt.trim().replace(/\.$/, '')}. Length: ${Math.round(seconds)} seconds`), negative: text(''),
+    latent_image: add('EmptyLatentAudio', { seconds, batch_size: 1 })(), denoise: 1 });
+  const save = saveSound(add, add('VAEDecodeAudio', { samples: samples(), vae: all(2) })(), 'sound');
+  return { nodes, save, model };
+};
+
 const KINDS = {
   image: { make: flux3, other: { zimage: image }, images: [0, 0], prompt: true },
   edit: { make: edit, other: { flux3 }, images: [1, 2], prompt: true },
   video: { make: videoLtx, other: { wan: video }, images: [0, 1], prompt: true },
   views: { make: views, images: [1, 1], prompt: false },
   '3d': { make: model3d, images: [1, 4], prompt: false },
+  music: { make: music, images: [0, 0], prompt: true },
+  sound: { make: sound('stable_audio_3_small_sfx.safetensors', 'Stable Audio 3 Small SFX'), images: [0, 0], prompt: true,
+    other: { medium: sound('stable_audio_3_medium.safetensors', 'Stable Audio 3 Medium') } },
 };
 
 export function build(kind, params, images) {
@@ -291,6 +330,6 @@ export function build(kind, params, images) {
   if (kind === '3d' && ![1, 4].includes(images.length)) throw new Error('3d takes one picture, or four: front, left, back and right');
   const make = params.model === undefined ? k.make : Object.hasOwn(k.other ?? {}, params.model) && k.other[params.model];
   if (!make) throw new Error(`unknown model for ${kind}: ${params.model}`);
-  const { nodes, save, poster, model } = make(params, images);
-  return { graph: nodes, node: save.id, poster: poster?.id, info: { model } };
+  const { nodes, save, poster, length, model } = make(params, images);
+  return { graph: nodes, node: save.id, poster: poster?.id, length: length?.id, info: { model } };
 }

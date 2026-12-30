@@ -1,6 +1,6 @@
 //! One answer of the model in the chat. The model may search the web and read pages before it answers: the tools are the
 //! MCP servers of llama-server (server/mcp/web.mjs), which runs them on the desktop, also for a client. It can also make
-//! pictures, videos and 3D models: see media.rs.
+//! pictures, videos, 3D models, music and sounds: see media.rs.
 
 use crate::chat::{Event, Source};
 use crate::media::{self, Made, Plan};
@@ -136,7 +136,7 @@ impl Server {
         let mut answer = self.post("/upstream/media/generate", body).map_err(|_| broken())?;
         match answer.status().as_u16() {
             200 => {}
-            404 => return Err(Event::Failed("На ПК нет моделей для картинок, видео и 3D.".into())),
+            404 => return Err(Event::Failed("На ПК нет моделей для картинок, видео, 3D и звука.".into())),
             status => return Err(Event::Broken(format!("ПК не смог начать (код {status})."))),
         }
         for line in BufReader::new(answer.body_mut().as_reader()).lines() {
@@ -521,11 +521,12 @@ mod tests {
                 "POST /upstream/media/generate" if body["prompt"] == "boom" => "{\"status\":\"accepted\"}\n{\"error\":\"out of memory\"}\n".into(),
                 "POST /upstream/media/generate" if body["prompt"] == "half" => "{\"status\":\"accepted\"}\n".into(),
                 "POST /upstream/media/generate" => {
-                    let name = match body["kind"].as_str().unwrap() { "video" => "v.mp4", "3d" => "m.glb", _ => "p.png" };
+                    let name = match body["kind"].as_str().unwrap() { "video" => "v.mp4", "3d" => "m.glb", "music" => "s.mp3", _ => "p.png" };
                     format!("{{\"status\":\"running\",\"seconds\":5}}\n{}\n", json!({ "files": [{ "name": name, "data": picture }] }))
                 }
                 _ if last().starts_with("Error") => call("make_video", json!({ "prompt": "a cat" })),
                 _ if last() == "3d" => call("make_3d_model", json!({ "object": "a mug" })),
+                _ if last() == "song" => call("make_music", json!({ "style": "rock" })),
                 _ if last() == "two" => call("make_picture", json!({ "prompt": "a cat", "count": 2 })),
                 _ if last() == "wrong" => call("make_video", json!({ "prompt": "a cat", "picture": 7 })),
                 _ => call("make_video", json!({ "prompt": last() })),
@@ -547,6 +548,8 @@ mod tests {
         assert_eq!(asked, ["GET /v1/models", "POST /v1/chat/completions", "video"]);
         let (_, made, _, asked) = ask("3d");
         assert!(made.len() == 1 && made[0].name.ends_with(".glb") && made[0].picture.is_some() && asked[2..] == ["image", "3d"]);
+        let (_, made, _, asked) = ask("song");
+        assert!(made.len() == 1 && made[0].is_music() && asked[2..] == ["music"]);
         let (_, made, _, _) = ask("two");
         assert!(made.len() == 2 && made.iter().all(Made::is_picture) && made[0].name != made[1].name && made[0].arguments == json!({ "prompt": "a cat" }));
         let (last, made, _, asked) = ask("wrong");
