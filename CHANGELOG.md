@@ -6,7 +6,7 @@ the section gets its number and date together with the version.
 
 ## Unreleased
 
-## 1.10.0 - 2026-12-30
+## 1.10.0 - 2026-12-31
 
 - The chat makes songs, music and sounds when it is asked to: "сочини весёлую песню про кота", "сделай звук дождя по крыше". Songs are up to 10
   minutes long, with words in Russian and 29 other languages. A click plays the result, "Сохранить в «Загрузки»" keeps a copy.
